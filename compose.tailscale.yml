@@ -1,0 +1,9 @@
+# Added by setup.sh (COMPOSE_FILE in .env) when HIVE_PUBLIC_URL is a Tailscale
+# name (https://<machine>.<tailnet>.ts.net). Caddy then gets the certificate
+# from this machine's tailscaled instead of from Let's Encrypt over port 80.
+services:
+  caddy:
+    volumes:
+      # The directory, not the socket file: tailscaled recreates the socket on
+      # restart, and a bind of the old file would go dead.
+      - ${TAILSCALE_SOCKET_DIR:?run setup.sh}:/var/run/tailscale

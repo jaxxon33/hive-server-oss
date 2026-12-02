@@ -1,0 +1,43 @@
+name: Checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check shell scripts
+        run: |
+          shellcheck --severity=error setup.sh claim-code.sh backup.sh restore.sh upgrade.sh scripts/*.sh
+          for script in setup.sh claim-code.sh backup.sh restore.sh upgrade.sh scripts/*.sh; do
+            bash -n "$script"
+          done
+      - name: Test agent service
+        run: |
+          rustup toolchain install 1.98.0 --profile minimal
+          cargo +1.98.0 test --locked --manifest-path agentd/Cargo.toml
+      - name: Read the API pin
+        id: api
+        run: echo "commit=$(cat HIVE_API_COMMIT)" >> "$GITHUB_OUTPUT"
+      - name: Check out the public API
+        if: ${{ !github.event.repository.private }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: jaxxon33/hive-api-oss
+          ref: ${{ steps.api.outputs.commit }}
+          path: api-source
+          persist-credentials: false
+      - name: Build and check the release bundle
+        if: ${{ !github.event.repository.private }}
+        run: |
+          HIVE_API_REPO="$PWD/api-source" scripts/bundle.sh "$RUNNER_TEMP/hive-server.tgz"
+          tar -xzf "$RUNNER_TEMP/hive-server.tgz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/hive-server"
+          test "$(cat vendor/hive-api/.vendored_commit)" = "$(cat HIVE_API_COMMIT)"
+          mkdir -p state
+          touch state/relay.env
+          docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example build hive-api agentd

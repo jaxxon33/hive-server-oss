@@ -1,0 +1,15 @@
+[package]
+name = "hivectl"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Test client that stands in for the Hive app: keys, NIP-OA tags, owner claim and agent setup."
+
+[dependencies]
+anyhow = "1"
+nostr = "0.44"
+sha2 = "0.10"
+serde_json = "1"
+base64 = "0.22"
+hex = "0.4"
+ureq = "3"

@@ -1,0 +1,209 @@
+# hive-server: one self-hosted Hive installation (relay, storage, Hive API, agent host).
+# Every image is pinned by digest. See VERSIONS.md for what each pin is.
+name: hive
+
+x-relay-image: &relay_image ghcr.io/block/buzz@sha256:895be537eba197617995a1872de6dc40be9ce235587166dd70369eebfc04a437
+
+services:
+  relay:
+    image: *relay_image
+    env_file: [state/relay.env]
+    environment:
+      BUZZ_BIND_ADDR: 0.0.0.0:3000
+      BUZZ_HEALTH_PORT: "8080"
+      BUZZ_METRICS_PORT: "9102"
+      DATABASE_URL: postgres://buzz:${POSTGRES_PASSWORD:?run setup.sh}@postgres:5432/buzz
+      REDIS_URL: redis://:${REDIS_PASSWORD:?run setup.sh}@valkey:6379
+      BUZZ_S3_ENDPOINT: http://seaweed:8333
+      BUZZ_S3_ADDRESSING_STYLE: path
+      BUZZ_S3_ACCESS_KEY: ${S3_ACCESS_KEY:?run setup.sh}
+      BUZZ_S3_SECRET_KEY: ${S3_SECRET_KEY:?run setup.sh}
+      BUZZ_S3_BUCKET: buzz-media
+      BUZZ_GIT_REPO_PATH: /data/git
+      BUZZ_AUTO_MIGRATE: "true"
+      BUZZ_GIT_CONFORMANCE_PROBE: "false"
+      BUZZ_REQUIRE_AUTH_TOKEN: "true"
+      BUZZ_REQUIRE_RELAY_MEMBERSHIP: "true"
+      BUZZ_ALLOW_NIP_OA_AUTH: "true"
+    volumes:
+      - git:/data/git
+    depends_on:
+      postgres: {condition: service_healthy}
+      valkey: {condition: service_healthy}
+      seaweed-init: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD-SHELL", "bash -ec 'exec 3<>/dev/tcp/127.0.0.1/8080; printf \"GET /_readiness HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n\" >&3; grep -q \"200 OK\" <&3'"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+    networks: [hive]
+
+  postgres:
+    image: postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
+    environment:
+      POSTGRES_DB: buzz
+      POSTGRES_USER: buzz
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run setup.sh}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U buzz -d buzz"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    networks: [hive]
+
+  # Valkey (BSD-3-Clause) speaks the Redis protocol; replaces redis:7 (RSALv2/SSPL from 7.4).
+  valkey:
+    image: valkey/valkey:8-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a
+    command: ["valkey-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?run setup.sh}"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    volumes:
+      - valkey:/data
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+    networks: [hive]
+
+  # SeaweedFS (Apache-2.0) S3 gateway; replaces MinIO, whose images are no longer pullable.
+  seaweed:
+    image: chrislusf/seaweedfs@sha256:c2658820e763294a9e9de7b36c81e59b879e3459148351aee4e31a126ca64860
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/run/s3/s3.json", "-volume.max=0", "-master.volumeSizeLimitMB=1024"]
+    volumes:
+      - seaweed:/data
+      - ./state/s3.json:/run/s3/s3.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    restart: unless-stopped
+    networks: [hive]
+
+  seaweed-init:
+    image: chrislusf/seaweedfs@sha256:c2658820e763294a9e9de7b36c81e59b879e3459148351aee4e31a126ca64860
+    depends_on:
+      seaweed: {condition: service_healthy}
+    entrypoint: ["/bin/sh", "-euc", "echo 's3.bucket.create -name buzz-media' | weed shell -master=seaweed:9333 2>&1 | grep -v 'already exists' || true; echo 's3.bucket.list' | weed shell -master=seaweed:9333 | grep -q buzz-media"]
+    restart: "no"
+    networks: [hive]
+
+  hive-api:
+    image: hive-api:${HIVE_API_COMMIT:?run setup.sh}
+    build:
+      # Filled by scripts/vendor.sh from the pinned commit (HIVE_API_COMMIT).
+      context: ./vendor/hive-api
+      args:
+        HIVE_API_COMMIT: ${HIVE_API_COMMIT}
+    # Reads the relay database as hive_reader (SELECT on a few tables only; see
+    # scripts/db-reader.sh), never as the database owner.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'DATABASE_URL="postgres://hive_reader:$$(cat /run/hive/db/db-reader-password 2>/dev/null)@postgres:5432/buzz" exec /usr/local/bin/hive-api "$$@"'
+      - hive-api
+    environment:
+      HIVE_RELAY_URL: ${RELAY_URL}
+      HIVE_RELAY_HOST: ${HIVE_HOST}
+      HIVE_RELAY_INTERNAL_URL: http://relay:3000
+      HIVE_NIP98_EVENTS_URL: ${HIVE_PUBLIC_URL}/events
+      HIVE_PUBLIC_ORIGINS: ${HIVE_PUBLIC_URL}
+      HIVE_OWNER_LABEL: Owner
+      # Sign-in for every route, reads included (also forced on once claimed).
+      HIVE_REQUIRE_AUTH: "1"
+      HIVE_TITLES: "off"
+      HIVE_AGENTD_URL: http://agentd:3300
+      HIVE_AGENTD_TOKEN_FILE: /run/hive/agentd-token
+      HIVE_AGENTS_DIR: /nonexistent
+      # Reported by /api/setup/status.
+      HIVE_SERVER_RELEASE: ${HIVE_SERVER_RELEASE:-}
+    volumes:
+      - hive-state:/state
+      - ./state/agentd-token:/run/hive/agentd-token:ro
+      - db-reader:/run/hive/db:ro
+    depends_on:
+      relay: {condition: service_healthy}
+      db-reader: {condition: service_healthy}
+    restart: unless-stopped
+    networks: [hive]
+
+  # Sets up hive-api's read-only database login on every start, then idles
+  # (a long-running service, so upgrade health checks see nothing exited).
+  db-reader:
+    image: postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
+    entrypoint: ["/bin/sh", "/run/db-reader.sh"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run setup.sh}
+    volumes:
+      - ./scripts/db-reader.sh:/run/db-reader.sh:ro
+      - db-reader:/secret
+    depends_on:
+      relay: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+    networks: [hive]
+
+  agentd:
+    image: hive-agentd:${HIVE_SERVER_COMMIT:-local}
+    build: ./agentd
+    environment:
+      AGENTD_TOKEN_FILE: /run/hive/agentd-token
+      AGENTD_OWNER_FILE: /hive-state/owner.json
+      AGENTD_AGENT_IMAGE: ghcr.io/block/buzz-sprig@sha256:3a0e5878dd41cf3d175a343fb54be1a03540a1d5aedd408614d8e083f319256f
+      AGENTD_NETWORK: hive_agents
+      AGENTD_RELAY_URL: ${RELAY_URL}
+      # <public name>:host-gateway, set by setup.sh when the address is a name.
+      AGENTD_AGENT_ADD_HOST: ${AGENT_ADD_HOST:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - agentd:/data
+      - hive-state:/hive-state:ro
+      - ./state/agentd-token:/run/hive/agentd-token:ro
+    restart: unless-stopped
+    networks: [hive]
+
+  caddy:
+    image: caddy:2-alpine@sha256:ae5e525ca6773b0a4ce579c774cb39b3147e1576084139229517bdbcfe3ed812
+    environment:
+      HIVE_SITE: ${HIVE_SITE}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      relay: {condition: service_healthy}
+    restart: unless-stopped
+    networks: [hive]
+
+volumes:
+  hive-state:
+  db-reader:
+  agentd:
+  caddy-data:
+  caddy-config:
+  postgres:
+  valkey:
+  seaweed:
+  git:
+
+networks:
+  # Services. Agents are not on it: agentd puts them on their own network
+  # (AGENTD_NETWORK, created on start), so they cannot reach the database,
+  # storage, hive-api or agentd, only the public relay URL and the internet.
+  hive:
+    driver: bridge

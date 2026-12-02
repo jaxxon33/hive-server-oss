@@ -1,0 +1,167 @@
+# Run your own Hive server
+
+Use this guide with the versioned server bundle and Hive client. The examples
+use Debian 13 on x86-64 and a hostname with trusted HTTPS.
+
+Hive is the app; this is the server it talks to. The server holds your
+messages, your agents and the AI provider keys they use. Nobody else runs it
+for you: whoever controls this machine controls your Hive.
+
+## 1. What you need
+
+- A Linux machine that stays on: a small cloud server or a computer at home.
+  x86_64 is tested; ARM is not yet.
+- Docker with Compose v2 (`docker compose version` should work).
+- One of these ways for your Hive client to reach it with a real certificate:
+  - **A domain name** (for example `hive.example.com`) pointed at the server,
+    with ports 80 and 443 open to the internet. Caddy gets the certificate
+    from Let's Encrypt.
+  - **Tailscale**: the server and your client on the same tailnet, with HTTPS
+    certificates turned on (Tailscale admin console → DNS → HTTPS
+    Certificates). Nothing has to be open to the internet. The address is the
+    machine's Tailscale name, like `https://hive.tail1234.ts.net`.
+    Tailscale certificates are public: the machine name and your tailnet name
+    (`hive` and `tail1234` here) appear in public certificate logs that anyone
+    can search. Pick a machine name you don't mind being seen.
+  - A plain `http://` LAN address works for testing only. The App Store app
+    will not connect to it.
+- An API key from an AI provider for your agents. They bill you directly.
+
+## 2. Install
+
+On Debian 13, install Docker Engine, the Docker CLI, Compose v2 and Buildx:
+
+```bash
+sudo apt-get update
+sudo apt-get install ca-certificates curl docker.io docker-cli docker-compose docker-buildx
+sudo docker compose version
+```
+
+Put the release archive and its supplied `SHA256SUMS` together. Replace the
+example archive name with the name listed in `SHA256SUMS` and use your own
+HTTPS address.
+
+```bash
+sha256sum -c SHA256SUMS
+tar -xzf hive-server-RELEASE.tgz
+cd hive-server
+sudo env HIVE_PUBLIC_URL=https://hive.example.com ./setup.sh
+```
+
+The first run builds two components from source and takes several minutes.
+Setup generates every password and key, starts the server and ends with:
+
+```text
+Server:      https://hive.example.com
+Server key:  <64 hex characters>
+Claim code:  <code>   (one use, expires in 60 minutes)
+```
+
+Keep that window open for the next step. If the code expires, run
+`sudo ./claim-code.sh` for a new one. Running `./setup.sh` again is safe: it keeps
+existing secrets.
+
+Only Caddy is reachable from outside (ports 80/443). The database, storage and
+agent service are on a private network.
+
+## 3. Choose the address carefully
+
+The address is part of your data: messages are stored under it. A backup can be
+restored onto a new machine only **at the same address**, so pick a name you
+can keep, and move the name when you move the server. With Tailscale, rename
+the new machine to the old name.
+
+## 4. Claim your server
+
+Open **Settings** in Hive. Enter the exact address in **Hive backend address**
+and tap **Save server address**. Under **Set up your server**, tap
+**Check server setup**. Match the **Installation** key in Hive to the
+**Server key** from the server terminal.
+
+Tap **Create my signing identity**, or import a recovery key you already own.
+Save the recovery key privately and select **I saved my recovery key separately**.
+Enter the **First-owner claim code from your server** and tap **Claim my server**.
+Wait for Hive to confirm the device is connected. If the server is claimed but
+Hive still shows the setup screen, tap **Check server setup** again, then
+**Connect this owner device** when it appears. After the first owner claims the
+server, all claim codes stop working.
+
+## 5. Add a provider and your first agent
+
+In Linux Settings, select **Load agents and connections**. In the Apple
+client, open **Settings → Agents…**. Under **Add an OpenAI-compatible connection**,
+enter a connection ID, the provider's API base URL, and an API key if required.
+Tap **Add connection**.
+
+Under **New agent**, enter a name and day-to-day instructions. Choose the
+connection, enter the exact model ID, and review the provider disclosure.
+Enable **I allow this provider to process that content** if you agree. Tap
+**Create agent**. If the setup is interrupted, **Resume creation** retries the
+same request. Use **Authorize and start** if the agent is waiting for approval.
+
+Create a project and add the agent. On Linux, you can also use **Add to
+chosen project** from the agent's row. Open the project, start a thread,
+select the agent as a recipient and send a short test message. Check that the agent replies in the
+thread. An agent you stop stays stopped across server restarts.
+
+## 6. Back up
+
+```bash
+sudo ./backup.sh
+```
+
+This writes one encrypted file to `backups/`. It holds messages, files, agent
+keys, provider keys, the server key and settings. It does not hold files an
+agent wrote inside its own container (its scratch space); those start empty
+after a restore. It asks for a
+passphrase (12+ characters). The server pauses for about a minute.
+
+Copy the file **and** the passphrase somewhere other than this server. Without
+the passphrase the backup cannot be opened. To run it from a scheduled job, set
+`HIVE_BACKUP_PASSPHRASE` in that job's environment.
+
+## 7. Restore onto a new machine
+
+1. Install Docker on the new machine and unpack the **same release** bundle as
+   the backup (restore checks this and tells you which one it needs).
+2. Point your address at the new machine. With Tailscale: install Tailscale on
+   the new machine, sign it in, remove or rename the old machine, and give the
+   new one the old machine's name. Restore checks this before it changes
+   anything.
+3. Run:
+
+```bash
+sudo ./restore.sh hive-BACKUP-TIMESTAMP.hbk
+```
+
+Restore refuses to overwrite a server that already has data. Add `--force` to
+replace it. Your owner, agents, messages, files and provider keys come back,
+and agents restart within a minute.
+
+## 8. Upgrade
+
+```bash
+sudo ./upgrade.sh hive-server-NEW-RELEASE.tgz
+```
+
+Upgrade first takes a full backup (`backups/pre-upgrade-*.hbk`). It installs
+the new release only if that release lists its exact component versions as
+tested. If the new release fails its health check, upgrade puts the old one
+back and restores the backup. Each run is recorded in `state/releases.log`.
+Your settings and secrets are kept.
+
+## Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| Setup says Tailscale is not running | `sudo tailscale up` on this machine; then `tailscale status` should show it |
+| "Turn on HTTPS certificates" | Tailscale admin console → DNS → HTTPS Certificates |
+| "This machine's Tailscale name is not …" | Use the exact name from `tailscale status` |
+| "Tailscale could not issue a certificate … yet" | Tailscale's certificate service failed or is limiting your tailnet. Wait 15 minutes and run the same command again; trying repeatedly makes the wait longer |
+| The app can't reach the server | The address opens in the phone's browser; for a domain, ports 80/443 are open and the name points here |
+| Claim code refused | It is one-use and expires after 60 minutes: run `sudo ./claim-code.sh`. After the server has an owner, no code works |
+| hive-api did not come up | `sudo docker compose logs hive-api` |
+| An agent doesn't reply | `sudo docker compose logs agentd`, and the agent's own log: `sudo docker logs hive-agent-ID` (replace `ID` with the agent's container suffix) |
+| Restore says wrong release | Unpack the release named in the message, restore, then upgrade |
+
+Never paste API keys, backup passphrases or claim codes into a support chat.

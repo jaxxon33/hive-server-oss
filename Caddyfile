@@ -1,0 +1,9 @@
+{$HIVE_SITE} {
+	encode zstd gzip
+	handle /api/* {
+		reverse_proxy hive-api:3192
+	}
+	handle {
+		reverse_proxy relay:3000
+	}
+}

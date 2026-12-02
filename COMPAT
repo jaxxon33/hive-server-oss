@@ -1,0 +1,4 @@
+# Relay image + hive-api commit pairs that passed the end-to-end test on a
+# fresh server. upgrade.sh refuses a release whose own pair is not listed.
+# relay-image  hive-api-commit  date  evidence
+ghcr.io/block/buzz@sha256:895be537eba197617995a1872de6dc40be9ce235587166dd70369eebfc04a437  6f8bd3c2c38bccd8ee43594c613f431130ea0936  2026-12-02  Fresh HTTPS run: Linux paired and reopened the stock worker's signed reply.
