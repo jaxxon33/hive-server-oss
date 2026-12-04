@@ -5,7 +5,9 @@ hive-api (what the Hive apps talk to), and hive-agentd (runs the owner's agents,
 one container each). The stack uses Block's stock
 [Buzz relay and agent runtime](https://github.com/block/buzz). See
 [VERSIONS.md](VERSIONS.md) for image digests and [GUIDE.md](GUIDE.md) for
-installation and the first message with the [Linux client](https://github.com/jaxxon33/hive-linux-oss).
+installation and the first message with the
+[Linux client](https://github.com/jaxxon33/hive-linux-oss) or
+[Apple client](https://github.com/jaxxon33/hive-apple-source).
 
 ## Install
 

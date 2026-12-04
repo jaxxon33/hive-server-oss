@@ -120,6 +120,8 @@ services:
       # Sign-in for every route, reads included (also forced on once claimed).
       HIVE_REQUIRE_AUTH: "1"
       HIVE_TITLES: "off"
+      HIVE_USAGE_SOURCE_URL: ${HIVE_USAGE_SOURCE_URL:-}
+      HIVE_USAGE_SOURCE_TOKEN: ${HIVE_USAGE_SOURCE_TOKEN:-}
       HIVE_AGENTD_URL: http://agentd:3300
       HIVE_AGENTD_TOKEN_FILE: /run/hive/agentd-token
       HIVE_AGENTS_DIR: /nonexistent

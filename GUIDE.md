@@ -104,6 +104,22 @@ chosen project** from the agent's row. Open the project, start a thread,
 select the agent as a recipient and send a short test message. Check that the agent replies in the
 thread. An agent you stop stays stopped across server restarts.
 
+### Optional quota feed
+
+Hive can display quota data from an account feed you operate. Set
+`HIVE_USAGE_SOURCE_URL` in the server bundle's private `.env` file. For a
+feed protected by a bearer token, also set `HIVE_USAGE_SOURCE_TOKEN` there.
+The feed address must be reachable from the `hive-api` container.
+See the [quota feed format](https://github.com/jaxxon33/hive-api-oss#optional-quota-feed).
+
+Recreate only the API container to apply the settings:
+
+```sh
+sudo docker compose up -d hive-api
+```
+
+If the URL is blank, compatible Hive clients hide quotas and skip polling.
+
 ## 6. Back up
 
 ```bash
