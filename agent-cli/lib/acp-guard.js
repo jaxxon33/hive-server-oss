@@ -40,12 +40,14 @@ function strings(value, out = []) {
   return out
 }
 
-/** Whether a session/prompt may reach the app: no owner known → never; a
- * non-owner event block → no. A prompt with no event block is the harness's
- * own (no one else's words), so it passes. */
+/** Whether a session/prompt may reach the app: only when the owner is known,
+ * the prompt carries at least one event block, and the owner signed every
+ * one. Fails closed: Hive configures no heartbeat or initial prompt, so a
+ * turn without an event block is not one the owner asked for. */
 function promptAllowed(params, owner) {
   if (!owner) return false
-  return authors(strings(params?.prompt).join('\n')).every(a => a === owner)
+  const found = authors(strings(params?.prompt).join('\n'))
+  return found.length > 0 && found.every(a => a === owner)
 }
 
 function main() {

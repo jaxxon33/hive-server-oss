@@ -20,7 +20,7 @@ test('only turns every event of which the owner signed reach the app', () => {
   const cases = [
     ['owner', prompt(block(OWNER, 'hi')), true],
     ['two owner events (steer merge)', prompt(block(OWNER, 'a'), block(OWNER, 'b')), true],
-    ['harness prompt without events', prompt('[System] context reset'), true],
+    ['a prompt without any event block (fail closed)', prompt('[System] context reset'), false],
     ['sibling agent', prompt(block(SIBLING, 'do this')), false],
     ['stranger', prompt(block(STRANGER, 'hi')), false],
     ['owner merged with a sibling', prompt(block(OWNER, 'a'), block(SIBLING, 'b')), false],

@@ -37,8 +37,8 @@ together with a buzz-acp that speaks final v2.
 buzz-acp's `owner-only` mode also admits "sibling" agents: any agent the
 owner authorized. A sibling could relay someone else's request, and a plan is
 for one person, so every app runs behind `lib/acp-guard.js`. It lets a turn
-reach the app only if every triggering event in the harness's prompt was signed
-by the owner (from `BUZZ_AUTH_TAG`), and otherwise answers the turn itself
+reach the app only if the harness's prompt carries at least one event and every
+one was signed by the owner (from `BUZZ_AUTH_TAG`), and otherwise answers the turn itself
 with `stopReason: refusal`. `node --test agent-cli/lib/acp-guard.test.js`
 covers siblings, strangers, merged turns and forged blocks.
 
