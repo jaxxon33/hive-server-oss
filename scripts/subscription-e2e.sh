@@ -40,10 +40,12 @@ import json,sys
 h = json.load(sys.stdin)["capabilities"]["hosted"]
 assert "subscription-providers-v1" in h["capabilities"] and "provider-check-v1" in h["capabilities"], h
 assert sys.argv[1] + "-subscription" in h["providerKinds"], h' "$CLI"
-  if out="$(api PUT "/api/hosted/providers/$CLI" "{\"kind\":\"$CLI-subscription\",\"apiKey\":\"sk-test\",\"createOnly\":true}" 2>&1)"; then
+  if out="$(api PUT "/api/hosted/providers/$CLI-keytest" "{\"kind\":\"$CLI-subscription\",\"apiKey\":\"sk-test\",\"createOnly\":true}" 2>&1)"; then
     die "a subscription connection took an API key: $out"
   fi
-  api PUT "/api/hosted/providers/$CLI" "{\"kind\":\"$CLI-subscription\",\"createOnly\":true}"
+  if ! api GET /api/hosted/providers | grep -q "\"id\":\"$CLI\""; then
+    api PUT "/api/hosted/providers/$CLI" "{\"kind\":\"$CLI-subscription\",\"createOnly\":true}"
+  fi
   req="$(python3 -c 'import uuid; print(uuid.uuid4())')"
   created="$(api POST /api/hosted/agents "{\"name\":\"$CLI plan agent\",\"instructions\":\"You are a test agent on the owner's own plan. Reply briefly.\",\"providerId\":\"$CLI\",\"model\":\"$MODEL\",\"requestId\":\"$req\"}")"
   id="$(echo "$created" | jget "['id']")"; pk="$(echo "$created" | jget "['pubkey']")"
