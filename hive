@@ -39,54 +39,82 @@ label() {
 cli_image() { dc --profile subscriptions config --images agent-cli; }
 
 login() {
-  local cli="$1" vol image created=0
+  local cli="$1" vol pending image target result
   [ -t 0 ] && [ -t 1 ] || die "run this in your own terminal: it shows a sign-in link and waits for you"
   vol="$(volume_name "login-$cli")"
   log "Preparing the agent apps (the first time downloads about 1.5 GB)..."
   dc --profile subscriptions build --quiet agent-cli
   image="$(cli_image)"
+  # agentd treats the volume's existence as "signed in", so a first sign-in
+  # goes to a pending volume, and the real one appears only once the vendor
+  # app has succeeded. Signing in again (an expired sign-in) updates in place.
+  target="$vol"
   if ! docker volume inspect "$vol" >/dev/null 2>&1; then
-    docker volume create --label hive=login --label "hive.login=$cli" "$vol" >/dev/null
-    created=1
+    pending="$vol-pending"
+    docker volume rm -f "$pending" >/dev/null 2>&1 || true
+    docker volume create --label hive=login-pending "$pending" >/dev/null
+    # Containers that used it can hold the volume for a few seconds, so retry.
+    # A leftover "-pending" volume is harmless: agentd ignores it, and the
+    # next login removes it first.
+    trap 'docker rm -f "hive-login-$cli" >/dev/null 2>&1
+          for _ in $(seq 15); do docker volume rm -f "$pending" >/dev/null 2>&1 && break; sleep 1; done' EXIT
+    trap 'exit 130' INT TERM HUP   # so the EXIT cleanup also runs when interrupted
+    target="$pending"
   fi
   echo
   echo "Sign in to $(label "$cli") with your own account."
+  [ "$cli" != grok ] || echo "When asked, choose Sign in with Grok."
   echo "Never paste the code or link into a chat, Hive included."
   echo
-  if docker run --rm -it --name "hive-login-$cli" \
+  docker run --rm -it --name "hive-login-$cli" \
       --cap-drop ALL --security-opt no-new-privileges --memory 2g --pids-limit 256 \
-      --mount "type=volume,source=$vol,target=/login" \
-      --entrypoint /opt/hive/bin/hive-login "$image" "$cli"; then
-    echo
-    echo "Signed in. In Hive, open your agent settings and choose Check sign-in."
-    echo "Agents on this connection start within a minute."
-  else
-    # A sign-in that did not finish must not look like one.
-    [ "$created" = 1 ] && docker volume rm "$vol" >/dev/null 2>&1 || true
-    die "the sign-in did not finish; run this again to retry"
+      --mount "type=volume,source=$target,target=/login" \
+      --entrypoint /opt/hive/bin/hive-login "$image" "$cli" \
+    || die "the sign-in did not finish; run this again to retry"
+  # Some apps exit 0 when the sign-in is cancelled, so ask the app itself
+  # (the same check agentd runs) before keeping anything.
+  log "Checking the sign-in..."
+  result="$(docker run --rm --cap-drop ALL --security-opt no-new-privileges --memory 2g \
+      --mount "type=volume,source=$target,target=/login" \
+      --entrypoint /opt/hive/bin/hive-check "$image" "$cli" 2>/dev/null | tail -1)"
+  case "$result" in
+    *'"signedIn":true'*) ;;
+    *) die "not signed in: $(printf '%s' "$result" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p'). Run this again to retry";;
+  esac
+  if [ -n "${pending:-}" ]; then
+    docker volume create --label hive=login --label "hive.login=$cli" "$vol" >/dev/null
+    docker run --rm --cap-drop ALL --security-opt no-new-privileges \
+        --mount "type=volume,source=$vol,target=/login" \
+        --mount "type=volume,source=$pending,target=/home/agent/pending,readonly" \
+        --entrypoint /bin/cp "$image" -a /home/agent/pending/. /login/ \
+      || { docker volume rm -f "$vol" >/dev/null 2>&1; die "could not store the sign-in; run this again"; }
   fi
+  echo
+  echo "Signed in. In Hive, open your agent settings and choose Check sign-in."
+  echo "Agents on this connection start within a minute."
 }
 
 logout() {
-  local cli="$1" vol image
+  local cli="$1" vol image ids
   vol="$(volume_name "login-$cli")"
   docker volume inspect "$vol" >/dev/null 2>&1 || { echo "Not signed in to $(label "$cli")."; return; }
   if [ -t 0 ]; then
-    read -rp "Remove the $(label "$cli") sign-in from this server? [y/N] " answer
+    read -rp "Remove the $(label "$cli") sign-in from this server? Its agents restart signed out. [y/N] " answer
     [[ "$answer" == [yY]* ]] || exit 1
   fi
-  # Agent containers keep the volume in use, so empty it first; that signs
-  # out every agent on it the next time it starts.
   image="$(cli_image)"
   docker run --rm --mount "type=volume,source=$vol,target=/login" --entrypoint /bin/sh "$image" \
     -c 'find /login -mindepth 1 -delete' \
     || die "could not empty the sign-in volume $vol"
-  if docker volume rm "$vol" >/dev/null 2>&1; then
-    echo "Signed out of $(label "$cli")."
-  else
-    echo "Signed out of $(label "$cli"). Agents that are running now keep their session until they stop;"
-    echo "stop them in Hive. (The empty volume $vol stays until they are deleted.)"
-  fi
+  # The agents' containers hold the volume; remove them so it can go. agentd
+  # recreates each one, waiting for a sign-in (its files in the container go).
+  for _ in 1 2 3; do
+    ids="$(docker ps -aq --filter "volume=$vol")"
+    [ -z "$ids" ] || docker rm -f $ids >/dev/null
+    docker volume rm "$vol" >/dev/null 2>&1 && { echo "Signed out of $(label "$cli")."; return; }
+    sleep 2
+  done
+  die "the sign-in is emptied, but the volume $vol is still in use; run this again"
 }
 
 logins() {

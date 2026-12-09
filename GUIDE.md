@@ -131,7 +131,8 @@ What to know:
 
 - The sign-in stays on this server, in a Docker volume only that plan's agents
   use. Hive never reads, copies or sends it. `sudo ./hive logins` shows which
-  plans are signed in; `sudo ./hive logout claude` removes one.
+  plans are signed in; `sudo ./hive logout claude` removes one (its agents
+  restart signed out, and files they kept in their container are lost).
 - A plan is for one person. These agents answer only you, the owner, and
   ignore everyone else in a project. Don't share the server's owner identity.
 - Usage counts against your plan's limits. On Claude plans, agent use may come
