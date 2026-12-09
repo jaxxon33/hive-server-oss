@@ -1,0 +1,98 @@
+// ACP pass-through in front of each vendor app: node acp-guard.js <cli> <command> [args...]
+//
+// 1. Owner gate. A subscription is one person's, so the app runs only turns
+//    that the owner asked for. buzz-acp's owner-only mode also admits
+//    "sibling" agents (any agent the owner authorized), which could relay
+//    someone else's request. So every `session/prompt` is checked here: each
+//    triggering event block the harness wrote (queue.rs format_event_block:
+//    "Event ID / Channel / Kind / From: ... hex: <64 hex>)") must be signed
+//    by the owner from BUZZ_AUTH_TAG. Otherwise the turn ends as a refusal
+//    without reaching the app. Message text can add fake blocks but cannot
+//    remove the harness's own, so any non-owner block refuses the turn.
+// 2. Grok wants `authenticate {methodId: "cached_token"}` before the first
+//    session (docs.grok.com/build/cli/headless-scripting#acp), which buzz-acp
+//    does not send. When Grok's `initialize` answer offers it, this sends it.
+// Everything else is relayed unchanged, line by line.
+'use strict'
+const { spawn } = require('child_process')
+const readline = require('readline')
+
+/** The owner's hex pubkey from the NIP-OA tag ["auth", owner, conditions, sig], or null. */
+function ownerOf(authTag) {
+  try {
+    const tag = JSON.parse(authTag ?? '')
+    return Array.isArray(tag) && tag[0] === 'auth' && /^[0-9a-f]{64}$/.test(tag[1]) ? tag[1] : null
+  } catch { return null }
+}
+
+const HEADER = /^Event ID: [0-9a-f]{64}\nChannel: [^\n]*\nKind: \d+\nFrom: [^\n]*\bhex: ([0-9a-f]{64})\)$/gm
+
+/** Authors of every event block in a prompt's text. */
+function authors(text) {
+  return [...text.matchAll(HEADER)].map(m => m[1])
+}
+
+/** Every string inside a JSON value (prompt content blocks, resources...). */
+function strings(value, out = []) {
+  if (typeof value === 'string') out.push(value)
+  else if (Array.isArray(value)) value.forEach(v => strings(v, out))
+  else if (value && typeof value === 'object') Object.values(value).forEach(v => strings(v, out))
+  return out
+}
+
+/** Whether a session/prompt may reach the app: no owner known → never; a
+ * non-owner event block → no. A prompt with no event block is the harness's
+ * own (no one else's words), so it passes. */
+function promptAllowed(params, owner) {
+  if (!owner) return false
+  return authors(strings(params?.prompt).join('\n')).every(a => a === owner)
+}
+
+function main() {
+  const [cli, command, ...args] = process.argv.slice(2)
+  const owner = ownerOf(process.env.BUZZ_AUTH_TAG)
+  const app = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'] })
+  app.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)))
+  process.stdin.on('end', () => app.stdin.end())
+  const toApp = line => app.stdin.write(line + '\n')
+  const toClient = msg => process.stdout.write((typeof msg === 'string' ? msg : JSON.stringify(msg)) + '\n')
+
+  const AUTH_ID = 'hive-grok-authenticate'
+  let initId = null    // the client's initialize request id
+  let held = null      // client lines held until Grok's authenticate is answered
+
+  const fromClient = line => {
+    let m = null
+    try { m = JSON.parse(line) } catch { /* not JSON: relay */ }
+    if (m && m.method === 'initialize' && initId === null) initId = m.id
+    if (m && m.method === 'session/prompt' && m.id !== undefined && !promptAllowed(m.params, owner)) {
+      process.stderr.write('hive: refused a turn not asked for by the owner\n')
+      toClient({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'refusal' } })
+      return
+    }
+    toApp(line)
+  }
+  readline.createInterface({ input: process.stdin }).on('line', line => (held ? held.push(line) : fromClient(line)))
+
+  readline.createInterface({ input: app.stdout }).on('line', line => {
+    let m = null
+    try { m = JSON.parse(line) } catch { /* relay */ }
+    if (m && m.id === AUTH_ID) {
+      if (m.error) process.stderr.write(`hive: ${cli} cached sign-in refused: ${m.error.message ?? ''}\n`)
+      const lines = held; held = null
+      lines.forEach(fromClient)
+      return
+    }
+    toClient(line)
+    if (cli === 'grok' && m && initId !== null && m.id === initId && !m.method) {
+      initId = undefined
+      if ((m.result?.authMethods ?? []).some(a => a.id === 'cached_token')) {
+        held = []
+        toApp(JSON.stringify({ jsonrpc: '2.0', id: AUTH_ID, method: 'authenticate', params: { methodId: 'cached_token', _meta: { headless: true } } }))
+      }
+    }
+  })
+}
+
+module.exports = { ownerOf, authors, promptAllowed }
+if (require.main === module) main()

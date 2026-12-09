@@ -47,7 +47,8 @@ pub struct Docker {
 }
 
 /// How long a sign-in check may take: the CLI starts and opens one session.
-pub const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+/// Inside the Hive apps' 30 s request limit (the check itself gives up at 24 s).
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(28);
 
 /// What `docker inspect` says about an agent's container.
 #[derive(Debug, Clone)]
@@ -264,6 +265,12 @@ impl Docker {
         format!("{}{cli}", self.login_prefix)
     }
 
+    /// The empty volume `./hive login` creates once the sign-in is stored
+    /// and verified, and `./hive logout` removes first: the readiness signal.
+    pub fn ready_volume(&self, cli: &str) -> String {
+        format!("{}{cli}-ready", self.login_prefix)
+    }
+
     /// Whether a volume or image exists. Only Docker saying "no such" is a
     /// no; any other failure is an error.
     async fn exists(&self, what: &str, name: &str) -> Result<bool, String> {
@@ -275,15 +282,20 @@ impl Docker {
     }
 
     /// The subscription image and sign-in volume an agent on `cli` needs,
-    /// or why it cannot start yet. Never creates the volume: only the
-    /// owner's `./hive login` does (Docker would create an empty one).
+    /// or why it cannot start yet. Ready only once `./hive login` has
+    /// published the `-ready` marker, which it does after the sign-in is
+    /// copied and verified. Never creates either volume (Docker would create
+    /// an empty one).
     pub async fn subscription_ready(&self, cli: &str) -> Result<(String, String), String> {
         let image = self
             .cli_image
             .clone()
             .ok_or("this server does not offer subscription agents")?;
         let volume = self.login_volume(cli);
-        if !self.exists("image", &image).await? || !self.exists("volume", &volume).await? {
+        if !self.exists("image", &image).await?
+            || !self.exists("volume", &self.ready_volume(cli)).await?
+            || !self.exists("volume", &volume).await?
+        {
             return Err(sign_in_hint(cli));
         }
         Ok((image, volume))

@@ -33,10 +33,13 @@ const request = (method, params) => new Promise(resolve => {
   const id = ++next; waiting.set(id, resolve)
   agent.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
 })
-setTimeout(() => done(false, { error: `the ${cli} app did not answer in time` }), 75000).unref()
+// Inside agentd's 28 s cap, which is inside the apps' 30 s request limit.
+setTimeout(() => done(false, { error: `the ${cli} app did not answer in time; try Check sign-in again` }), 24000).unref()
 
 ;(async () => {
-  const init = await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'hive-check', version: '1' } })
+  // The handshake the pinned buzz-acp opens with (acp.rs build_initialize_params),
+  // so a check passes only if the agent's own start would.
+  const init = await request('initialize', { protocolVersion: 2, clientCapabilities: { auth: { terminal: true }, _meta: { goose: { customNotifications: true }, 'terminal-auth': true } }, clientInfo: { name: 'buzz-acp', version: '0.1.0' } })
   if (init.error) done(false, { error: init.error.message })
   const session = await request('session/new', { cwd: process.cwd(), mcpServers: [] })
   if (session.error) done(false, { error: [session.error.message, session.error.data].filter(x => typeof x === 'string').join(': ') })

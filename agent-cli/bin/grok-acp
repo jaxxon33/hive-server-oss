@@ -1,5 +1,6 @@
 #!/bin/sh
-# Grok Build CLI (the user's xAI plan) over ACP. The sign-in is in /login.
-# lib/grok-auth.js adds the one `authenticate` call Grok needs (see there).
+# Grok Build CLI (the user's xAI plan) over ACP, behind the owner gate, which
+# also sends the one `authenticate` call Grok needs (lib/acp-guard.js). The
+# sign-in is in /login.
 export GROK_HOME=/login
-exec node /opt/hive/lib/grok-auth.js
+exec node /opt/hive/lib/acp-guard.js grok /opt/hive-cli/grok/grok --no-auto-update agent stdio

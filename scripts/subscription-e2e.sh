@@ -52,7 +52,7 @@ assert sys.argv[1] + "-subscription" in h["providerKinds"], h' "$CLI"
   tag="$(hivectl auth-tag "$SK" "$pk")"
   api POST "/api/hosted/agents/$id/authorize" "$(python3 -c 'import json,sys; print(json.dumps({"authTag": sys.argv[1]}))' "$tag")" >/dev/null
   echo "$id $pk e2e-$CLI" > "$STATE"
-  if docker volume inspect "$(volume_name "login-$CLI")" >/dev/null 2>&1; then
+  if docker volume inspect "$(volume_name "login-$CLI")-ready" >/dev/null 2>&1; then
     echo "(already signed in to $CLI: skipping the not-signed-in checks)"
   else
     for _ in $(seq 1 20); do

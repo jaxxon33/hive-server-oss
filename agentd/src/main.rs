@@ -989,8 +989,13 @@ esac
         reconcile_one(&fx.app, &a, false).await;
         assert!(fx.container(&a.id).is_empty());
         assert!(!fx.read("calls").contains("volume create"));
-        // Signed in: it starts, on the CLI image, with the volume at /login.
+        // The volume alone is not a sign-in: `./hive login` may still be
+        // copying into it. Only the `-ready` marker makes it one.
         fx.set("volume-hive_login-claude", "");
+        reconcile_one(&fx.app, &a, false).await;
+        assert!(fx.container(&a.id).is_empty(), "no start before -ready");
+        // Signed in: it starts, on the CLI image, with the volume at /login.
+        fx.set("volume-hive_login-claude-ready", "");
         reconcile_one(&fx.app, &a, false).await;
         assert!(fx.container(&a.id).starts_with("true"));
         assert_eq!(fx.record(&a.id).await.last_error, None);
@@ -1039,6 +1044,7 @@ esac
             .contains("sudo ./hive login claude"));
         fx.set("image-agent-cli-image", "");
         fx.set("volume-hive_login-claude", "");
+        fx.set("volume-hive_login-claude-ready", "");
         let second = check().await;
         assert_eq!(second["signedIn"], false);
         assert!(second["error"]

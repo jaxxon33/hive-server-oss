@@ -15,6 +15,8 @@ jobs:
           for script in setup.sh claim-code.sh backup.sh restore.sh upgrade.sh hive scripts/*.sh agent-cli/bin/*; do
             bash -n "$script"
           done
+      - name: Test the subscription owner gate
+        run: node --test agent-cli/lib/acp-guard.test.js
       - name: Test agent service
         run: |
           rustup toolchain install 1.98.0 --profile minimal

@@ -32,6 +32,16 @@ claude-agent-acp 0.87.0 with Claude Code 2.1.318 (the pair Hive's own
 maintainers run) and codex-acp 2.2.2 with its Codex 0.160.1. Move them forward
 together with a buzz-acp that speaks final v2.
 
-Grok wants an `authenticate` call with its cached sign-in before the first
-session, which buzz-acp does not send. `lib/grok-auth.js` sends that one call,
-as Grok's docs show, and otherwise relays messages unchanged.
+## Owner gate
+
+buzz-acp's `owner-only` mode also admits "sibling" agents: any agent the
+owner authorized. A sibling could relay someone else's request, and a plan is
+for one person, so every app runs behind `lib/acp-guard.js`. It lets a turn
+reach the app only if every triggering event in the harness's prompt was signed
+by the owner (from `BUZZ_AUTH_TAG`), and otherwise answers the turn itself
+with `stopReason: refusal`. `node --test agent-cli/lib/acp-guard.test.js`
+covers siblings, strangers, merged turns and forged blocks.
+
+Grok also wants an `authenticate` call with its cached sign-in before the first
+session, which buzz-acp does not send. The gate sends that one call, as Grok's
+docs show; everything else is relayed unchanged.
