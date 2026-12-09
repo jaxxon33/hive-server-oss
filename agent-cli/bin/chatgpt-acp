@@ -1,0 +1,4 @@
+#!/bin/sh
+# Codex (the user's ChatGPT plan) over ACP. The sign-in is in /login.
+export CODEX_HOME=/login
+exec node /opt/hive-cli/node_modules/@agentclientprotocol/codex-acp/dist/index.js

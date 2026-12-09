@@ -1,0 +1,4 @@
+#!/bin/sh
+# hive-check <claude|chatgpt|antigravity|grok>: is this CLI signed in? Opens a
+# session through the agent's own adapter; prints one JSON line (lib/acp-check.js).
+exec node /opt/hive/lib/acp-check.js "${1:-}"

@@ -1,0 +1,12 @@
+{
+  "name": "hive-agent-cli",
+  "private": true,
+  "description": "The vendors' own coding CLIs and their ACP adapters, pinned, installed unmodified. The adapters stay on versions whose handshake the pinned buzz-acp speaks (see README.md).",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.87.0",
+    "@agentclientprotocol/codex-acp": "2.2.2",
+    "@anthropic-ai/claude-code": "2.1.318",
+    "@openai/codex": "0.160.1"
+  }
+}

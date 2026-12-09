@@ -175,7 +175,9 @@ impl AgentRecord {
     }
 }
 
-/// Supported provider APIs (what buzz-agent can talk to).
+/// Supported connections: provider APIs (what buzz-agent can talk to, with
+/// a key) and subscriptions (a vendor's own coding CLI, signed in on this
+/// server by its owner; see `subscription`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderKind {
@@ -185,6 +187,54 @@ pub enum ProviderKind {
     OpenaiCompatible,
     /// OpenRouter.
     Openrouter,
+    /// Claude Code, on the owner's Claude subscription.
+    ClaudeSubscription,
+    /// Codex, on the owner's ChatGPT plan.
+    ChatgptSubscription,
+    /// The Antigravity CLI, on the owner's Google plan.
+    AntigravitySubscription,
+    /// The Grok Build CLI, on the owner's xAI plan.
+    GrokSubscription,
+}
+
+impl ProviderKind {
+    /// API-key kinds, then subscription kinds, as `/capabilities` lists them.
+    pub const ALL: [ProviderKind; 7] = [
+        ProviderKind::Anthropic,
+        ProviderKind::OpenaiCompatible,
+        ProviderKind::Openrouter,
+        ProviderKind::ClaudeSubscription,
+        ProviderKind::ChatgptSubscription,
+        ProviderKind::AntigravitySubscription,
+        ProviderKind::GrokSubscription,
+    ];
+
+    /// The wire name (`claude-subscription`, …).
+    pub fn name(self) -> &'static str {
+        match self {
+            ProviderKind::Anthropic => "anthropic",
+            ProviderKind::OpenaiCompatible => "openai-compatible",
+            ProviderKind::Openrouter => "openrouter",
+            ProviderKind::ClaudeSubscription => "claude-subscription",
+            ProviderKind::ChatgptSubscription => "chatgpt-subscription",
+            ProviderKind::AntigravitySubscription => "antigravity-subscription",
+            ProviderKind::GrokSubscription => "grok-subscription",
+        }
+    }
+
+    /// For a subscription: the CLI it runs, as the agent-cli image and the
+    /// `hive` script name it (`claude`, `chatgpt`, `antigravity`, `grok`).
+    /// The sign-in for it lives in the Docker volume `<prefix><cli>`. `None`
+    /// for API-key kinds.
+    pub fn subscription(self) -> Option<&'static str> {
+        match self {
+            ProviderKind::ClaudeSubscription => Some("claude"),
+            ProviderKind::ChatgptSubscription => Some("chatgpt"),
+            ProviderKind::AntigravitySubscription => Some("antigravity"),
+            ProviderKind::GrokSubscription => Some("grok"),
+            _ => None,
+        }
+    }
 }
 
 /// A provider connection. `api_key` never leaves this service.
@@ -205,14 +255,36 @@ pub struct Provider {
 impl Provider {
     /// The API shape: never the key.
     pub fn view(&self) -> Value {
-        json!({ "id": self.id, "kind": self.kind, "baseUrl": self.base_url, "hasKey": self.api_key.is_some() })
+        json!({
+            "id": self.id,
+            "kind": self.kind,
+            "baseUrl": self.base_url,
+            "hasKey": self.api_key.is_some(),
+            "subscription": self.kind.subscription(),
+        })
     }
 
-    /// Environment for buzz-agent.
+    /// Environment for the agent's harness and its agent.
     fn env(&self, model: &str) -> Vec<(String, String)> {
         let key = self.api_key.clone().unwrap_or_default();
         let mut env = Vec::new();
         let mut push = |k: &str, v: String| env.push((k.to_string(), v));
+        if let Some(cli) = self.kind.subscription() {
+            // The vendor's CLI over ACP (agent-cli/bin/<cli>-acp), with the
+            // model chosen through ACP. A subscription is one person's: the
+            // harness answers only the owner, and refuses to start in any
+            // other mode.
+            push("BUZZ_ACP_AGENT_COMMAND", format!("/opt/hive/bin/{cli}-acp"));
+            push("BUZZ_ACP_MODEL", model.into());
+            push("BUZZ_ACP_RESPOND_TO", "owner-only".into());
+            push("BUZZ_ACP_ALLOWED_RESPOND_TO", "owner-only".into());
+            return env;
+        }
+        push("BUZZ_ACP_AGENT_COMMAND", "buzz-agent".into());
+        // Reply guard: remind the model to post before a turn ends silently.
+        // Without it, smaller models often answer only in their own context
+        // and the owner sees no reply. Buzz Desktop sets the same default.
+        push("BUZZ_AGENT_REQUIRE_REPLY", "1".into());
         match self.kind {
             ProviderKind::Anthropic => {
                 push("BUZZ_AGENT_PROVIDER", "anthropic".into());
@@ -239,9 +311,22 @@ impl Provider {
                 push("OPENROUTER_API_KEY", key);
                 push("OPENROUTER_MODEL", model.into());
             }
+            // Subscriptions returned above.
+            ProviderKind::ClaudeSubscription
+            | ProviderKind::ChatgptSubscription
+            | ProviderKind::AntigravitySubscription
+            | ProviderKind::GrokSubscription => {}
         }
         env
     }
+}
+
+/// What starting an agent takes.
+pub struct Launch {
+    /// The container's environment, secrets included.
+    pub env: Vec<(String, String)>,
+    /// The subscription CLI (`ProviderKind::subscription`), if any.
+    pub subscription: Option<&'static str>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -527,7 +612,18 @@ impl Store {
         }
     }
 
-    /// Everything the container needs, secrets included.
+    /// Everything the container needs, secrets included, and the
+    /// subscription CLI it runs (`None`: buzz-agent with an API key).
+    pub async fn launch(&self, record: &AgentRecord) -> Result<Launch, String> {
+        let env = self.launch_env(record).await?;
+        let subscription = self
+            .provider(&record.provider_id)
+            .await
+            .and_then(|p| p.kind.subscription());
+        Ok(Launch { env, subscription })
+    }
+
+    /// The container's environment, secrets included.
     pub async fn launch_env(&self, record: &AgentRecord) -> Result<Vec<(String, String)>, String> {
         let tag = record.auth_tag.clone().ok_or("not authorized")?;
         let key: AgentKey = read(&self.key_path(&record.id))
@@ -544,18 +640,10 @@ impl Store {
             ("BUZZ_PRIVATE_KEY".to_string(), key.secret_key),
             ("BUZZ_AUTH_TAG".to_string(), tag),
             (
-                "BUZZ_ACP_AGENT_COMMAND".to_string(),
-                "buzz-agent".to_string(),
-            ),
-            (
                 "BUZZ_ACP_MCP_COMMAND".to_string(),
                 "buzz-dev-mcp".to_string(),
             ),
             ("BUZZ_ACP_DISPLAY_NAME".to_string(), record.name.clone()),
-            // Reply guard: remind the model to post before a turn ends silently.
-            // Without it, smaller models often answer only in their own context
-            // and the owner sees no reply. Buzz Desktop sets the same default.
-            ("BUZZ_AGENT_REQUIRE_REPLY".to_string(), "1".to_string()),
         ];
         if !record.instructions.trim().is_empty() {
             env.push((
@@ -643,6 +731,16 @@ impl Store {
                 return Err(Invalid("baseUrl must be an http(s) URL".into()));
             }
         }
+        if kind.subscription().is_some() {
+            if base_url.is_some() {
+                return Err(Invalid("a subscription connection takes no baseUrl".into()));
+            }
+            if api_key.as_ref().is_some_and(|k| !k.trim().is_empty()) {
+                return Err(Invalid(
+                    "a subscription connection takes no apiKey: sign in on the server with `sudo ./hive login`".into(),
+                ));
+            }
+        }
         if kind == ProviderKind::OpenaiCompatible && base_url.is_none() {
             return Err(Invalid(
                 "an OpenAI-compatible connection needs a baseUrl".into(),
@@ -663,7 +761,17 @@ impl Store {
         }
         let api_key =
             api_key.or_else(|| providers.providers.get(id).and_then(|p| p.api_key.clone()));
-        if kind != ProviderKind::OpenaiCompatible && api_key.is_none() {
+        // A subscription never takes a key, not even one stored under this
+        // id before (a connection switched from an API kind).
+        let api_key = if kind.subscription().is_some() {
+            None
+        } else {
+            api_key
+        };
+        if kind != ProviderKind::OpenaiCompatible
+            && kind.subscription().is_none()
+            && api_key.is_none()
+        {
             return Err(Invalid("this provider needs an apiKey".into()));
         }
         let provider = Provider {
@@ -849,6 +957,106 @@ mod tests {
             .await
             .unwrap();
         assert!(store.provider("anthropic").await.unwrap().api_key.is_some());
+    }
+
+    #[tokio::test]
+    async fn subscriptions_take_no_key_and_run_their_cli_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        for kind in ProviderKind::ALL {
+            let wire = serde_json::to_value(kind).unwrap();
+            assert_eq!(wire, json!(kind.name()), "wire name of {kind:?}");
+        }
+        // No key and no URL: a subscription is signed in on the server.
+        let refused = store
+            .put_provider(
+                "claude",
+                ProviderKind::ClaudeSubscription,
+                None,
+                Some("sk-ant".into()),
+            )
+            .await;
+        assert!(refused.unwrap_err().contains("hive login"));
+        assert!(store
+            .put_provider(
+                "claude",
+                ProviderKind::ClaudeSubscription,
+                Some("https://x".into()),
+                None
+            )
+            .await
+            .is_err());
+        // An API connection switched to a subscription drops its stored key.
+        store
+            .put_provider(
+                "chatgpt",
+                ProviderKind::Openrouter,
+                None,
+                Some("sk-or".into()),
+            )
+            .await
+            .unwrap();
+        let switched = store
+            .put_provider("chatgpt", ProviderKind::ChatgptSubscription, None, None)
+            .await
+            .unwrap();
+        assert!(switched.api_key.is_none());
+        assert_eq!(switched.view()["subscription"], "chatgpt");
+        assert_eq!(switched.view()["hasKey"], false);
+        let saved = std::fs::read_to_string(dir.path().join("providers.json")).unwrap();
+        assert!(!saved.contains("sk-or"), "the old key is gone from disk");
+
+        let record = store
+            .create_agent("Ada", "Be brief.", "chatgpt", "gpt-6")
+            .await
+            .unwrap();
+        let owner = nostr::Keys::generate();
+        let record = store
+            .authorize(&record.id, &tag_for(&owner, &record.pubkey))
+            .await
+            .unwrap();
+        let launch = store.launch(&record).await.unwrap();
+        assert_eq!(launch.subscription, Some("chatgpt"));
+        let get = |k: &str| {
+            launch
+                .env
+                .iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(
+            get("BUZZ_ACP_AGENT_COMMAND"),
+            Some("/opt/hive/bin/chatgpt-acp")
+        );
+        assert_eq!(get("BUZZ_ACP_MODEL"), Some("gpt-6"));
+        assert_eq!(get("BUZZ_ACP_RESPOND_TO"), Some("owner-only"));
+        assert_eq!(get("BUZZ_ACP_ALLOWED_RESPOND_TO"), Some("owner-only"));
+        assert_eq!(get("BUZZ_AUTH_TAG"), record.auth_tag.as_deref());
+        for absent in [
+            "BUZZ_AGENT_PROVIDER",
+            "OPENROUTER_API_KEY",
+            "BUZZ_AGENT_REQUIRE_REPLY",
+        ] {
+            assert_eq!(get(absent), None, "{absent}");
+        }
+        // API-key agents are unchanged: buzz-agent, the reply guard, no CLI.
+        store
+            .put_provider("p", ProviderKind::Anthropic, None, Some("k".into()))
+            .await
+            .unwrap();
+        let api = store.create_agent("Bo", "", "p", "m").await.unwrap();
+        let api = store
+            .authorize(&api.id, &tag_for(&owner, &api.pubkey))
+            .await
+            .unwrap();
+        let launch = store.launch(&api).await.unwrap();
+        assert_eq!(launch.subscription, None);
+        assert!(launch
+            .env
+            .contains(&("BUZZ_ACP_AGENT_COMMAND".into(), "buzz-agent".into())));
+        assert!(launch
+            .env
+            .contains(&("BUZZ_AGENT_REQUIRE_REPLY".into(), "1".into())));
     }
 
     fn intent<'a>(name: &'a str, model: &'a str) -> CreateIntent<'a> {

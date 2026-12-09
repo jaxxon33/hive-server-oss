@@ -10,6 +10,7 @@ use tokio::process::Command;
 pub const MAX_RESTARTS: i64 = 5;
 
 /// How agent containers are launched.
+#[derive(Clone)]
 pub struct Docker {
     /// Agent image, pinned by digest.
     pub image: String,
@@ -34,7 +35,19 @@ pub struct Docker {
     pub profile_timeout: Duration,
     /// How long removing a leftover profile helper may take.
     pub cleanup_timeout: Duration,
+    /// Image for subscription agents (agent-cli/, built by `./hive login`).
+    /// `None`: subscriptions are not offered.
+    pub cli_image: Option<String>,
+    /// Subscription sign-ins are the volumes `<login_prefix><cli>`.
+    pub login_prefix: String,
+    /// Memory limit for a subscription agent (its CLI needs more).
+    pub cli_memory: String,
+    /// How long a sign-in check may run.
+    pub check_timeout: Duration,
 }
+
+/// How long a sign-in check may take: the CLI starts and opens one session.
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// What `docker inspect` says about an agent's container.
 #[derive(Debug, Clone)]
@@ -116,6 +129,42 @@ impl Drop for RemoveOnDrop {
 fn is_not_found(error: &str) -> bool {
     let e = error.to_ascii_lowercase();
     e.contains("no such container") || e.contains("no such object")
+}
+
+/// Docker's answer for a volume or image that does not exist.
+fn is_missing(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("no such volume") || e.contains("no such image") || e.contains("no such object")
+}
+
+/// Name of the short-lived container that checks a subscription sign-in.
+fn check_name(cli: &str) -> String {
+    format!("hive-login-check-{cli}")
+}
+
+/// What to tell the owner when a subscription has no sign-in yet.
+pub fn sign_in_hint(cli: &str) -> String {
+    format!("not signed in to {cli} yet: run `sudo ./hive login {cli}` on your server")
+}
+
+/// The sign-in check's answer (agent-cli/lib/acp-check.js): `signedIn`, and
+/// `models` or `error`. Anything else is reported as not signed in.
+pub fn sign_in_result(answer: &serde_json::Value) -> (bool, Vec<String>, Option<String>) {
+    let signed_in = answer["signedIn"].as_bool() == Some(true);
+    let models = answer["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.as_str())
+        .filter(|m| !m.is_empty() && m.len() <= 200)
+        .take(100)
+        .map(str::to_string)
+        .collect();
+    let error = answer["error"]
+        .as_str()
+        .map(|e| e.chars().take(600).collect::<String>())
+        .or_else(|| (!signed_in).then(|| "not signed in".to_string()));
+    (signed_in, models, error)
 }
 
 /// Run by bash in the agent image. It says READY, then waits for one
@@ -210,10 +259,102 @@ impl Docker {
         })
     }
 
+    /// The volume holding a subscription's sign-in.
+    pub fn login_volume(&self, cli: &str) -> String {
+        format!("{}{cli}", self.login_prefix)
+    }
+
+    /// Whether a volume or image exists. Only Docker saying "no such" is a
+    /// no; any other failure is an error.
+    async fn exists(&self, what: &str, name: &str) -> Result<bool, String> {
+        match self.cmd(&[what, "inspect", name]).await {
+            Ok(_) => Ok(true),
+            Err(e) if is_missing(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The subscription image and sign-in volume an agent on `cli` needs,
+    /// or why it cannot start yet. Never creates the volume: only the
+    /// owner's `./hive login` does (Docker would create an empty one).
+    pub async fn subscription_ready(&self, cli: &str) -> Result<(String, String), String> {
+        let image = self
+            .cli_image
+            .clone()
+            .ok_or("this server does not offer subscription agents")?;
+        let volume = self.login_volume(cli);
+        if !self.exists("image", &image).await? || !self.exists("volume", &volume).await? {
+            return Err(sign_in_hint(cli));
+        }
+        Ok((image, volume))
+    }
+
+    /// Ask the subscription CLI for a session, as an agent would, in a
+    /// short-lived container with the sign-in mounted. Returns the check's
+    /// JSON answer (see `sign_in_result`), or why it could not run. Bounded
+    /// by `check_timeout`; the container is removed however it ends.
+    pub async fn check_login(&self, cli: &str) -> Result<serde_json::Value, String> {
+        let (image, volume) = self.subscription_ready(cli).await?;
+        let name = check_name(cli);
+        let mount = format!("type=volume,source={volume},target=/login");
+        let label = format!("hive.login-check={cli}");
+        let _ = self.cmd(&["rm", "--force", &name]).await;
+        let mut args: Vec<&str> = vec![
+            "run",
+            "--rm",
+            "--name",
+            &name,
+            "--label",
+            &label,
+            "--network",
+            &self.network,
+            "--mount",
+            &mount,
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--memory",
+            &self.cli_memory,
+            "--pids-limit",
+            "256",
+            "--entrypoint",
+            "/opt/hive/bin/hive-check",
+        ];
+        if let Some(host) = &self.add_host {
+            args.extend(["--add-host", host]);
+        }
+        args.extend([image.as_str(), cli]);
+        let result = tokio::time::timeout(self.check_timeout, self.cmd(&args)).await;
+        let result = match result {
+            Ok(result) => result,
+            Err(_) => {
+                let _ = self.cmd(&["rm", "--force", &name]).await;
+                return Err("the sign-in check timed out".into());
+            }
+        };
+        let out = result.map_err(|e| {
+            let e: String = e.chars().take(600).collect();
+            format!("the sign-in check could not run: {e}")
+        })?;
+        let last = out.lines().last().unwrap_or_default();
+        serde_json::from_str(last)
+            .map_err(|_| "the sign-in check gave an unreadable answer".to_string())
+    }
+
     /// Create and start the agent's container. Secrets go through an env file
-    /// that exists only while `docker run` reads it.
-    pub async fn run(&self, id: &str, env: &[(String, String)]) -> Result<(), String> {
-        let env_file = self.env_file(id, env).await?;
+    /// that exists only while `docker run` reads it. A subscription agent
+    /// runs the agent-cli image with its sign-in volume at /login.
+    pub async fn run(&self, id: &str, launch: &crate::store::Launch) -> Result<(), String> {
+        let (image, memory, mount) = match launch.subscription {
+            Some(cli) => {
+                let (image, volume) = self.subscription_ready(cli).await?;
+                let mount = format!("type=volume,source={volume},target=/login");
+                (image, self.cli_memory.clone(), Some(mount))
+            }
+            None => (self.image.clone(), self.memory.clone(), None),
+        };
+        let env_file = self.env_file(id, &launch.env).await?;
         let name = name(id);
         let label = format!("hive.agent={id}");
         let env_path = env_file.to_string_lossy().to_string();
@@ -236,7 +377,7 @@ impl Docker {
             "--security-opt",
             "no-new-privileges",
             "--memory",
-            &self.memory,
+            &memory,
             "--cpus",
             &self.cpus,
             "--pids-limit",
@@ -249,7 +390,10 @@ impl Docker {
         if let Some(host) = &self.add_host {
             args.extend(["--add-host", host]);
         }
-        args.push(&self.image);
+        if let Some(mount) = &mount {
+            args.extend(["--mount", mount]);
+        }
+        args.push(&image);
         let result = self.cmd(&args).await;
         let _ = tokio::fs::remove_file(&env_file).await;
         result.map(|_| ())

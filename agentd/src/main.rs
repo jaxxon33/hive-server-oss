@@ -45,6 +45,10 @@ pub struct App {
     reconcile: Arc<tokio::sync::Mutex<()>>,
     /// Agents whose profile task is running now (at most one each).
     profiles: Arc<std::sync::Mutex<Profiles>>,
+    /// The last sign-in check per subscription CLI (not persisted).
+    sign_ins: Arc<std::sync::Mutex<HashMap<&'static str, serde_json::Value>>>,
+    /// One sign-in check at a time (each check container has a fixed name).
+    checks: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -82,6 +86,10 @@ async fn main() -> anyhow::Result<()> {
         bin: "docker".into(),
         profile_timeout: docker::PROFILE_TIMEOUT,
         cleanup_timeout: docker::CLEANUP_TIMEOUT,
+        cli_image: env("AGENTD_CLI_IMAGE"),
+        login_prefix: login_prefix(env("AGENTD_LOGIN_VOLUME_PREFIX"))?,
+        cli_memory: env("AGENTD_CLI_MEMORY").unwrap_or_else(|| "2g".into()),
+        check_timeout: docker::CHECK_TIMEOUT,
     };
     let app = App {
         store: Arc::new(Store::open(&data).await?),
@@ -92,6 +100,8 @@ async fn main() -> anyhow::Result<()> {
         docker: Arc::new(docker),
         reconcile: Arc::new(tokio::sync::Mutex::new(())),
         profiles: Arc::default(),
+        sign_ins: Arc::default(),
+        checks: Arc::default(),
     };
     app.docker
         .ensure_network()
@@ -110,6 +120,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/agents/{id}/stop", post(stop_agent))
         .route("/providers", get(list_providers))
         .route("/providers/{id}", put(put_provider).delete(delete_provider))
+        .route("/providers/{id}/check", post(check_provider))
         .route("/capabilities", get(capabilities))
         .route("/health", get(|| async { "ok" }))
         .with_state(app);
@@ -119,6 +130,21 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())
+}
+
+/// The sign-in volume prefix (`<compose project>_login-`): a Docker volume
+/// name start, so letters, digits, `_`, `.` and `-` only.
+fn login_prefix(value: Option<String>) -> anyhow::Result<String> {
+    let prefix = value.unwrap_or_else(|| "hive_login-".into());
+    let ok = prefix.len() <= 64
+        && prefix.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if !ok {
+        anyhow::bail!("AGENTD_LOGIN_VOLUME_PREFIX is not a volume name prefix: {prefix:?}");
+    }
+    Ok(prefix)
 }
 
 async fn shutdown() {
@@ -225,8 +251,14 @@ async fn create_agent(
     if body.model.trim().is_empty() || body.model.len() > 200 {
         return err(StatusCode::BAD_REQUEST, "model is required");
     }
-    if app.store.provider(&body.provider_id).await.is_none() {
+    let Some(provider) = app.store.provider(&body.provider_id).await else {
         return err(StatusCode::BAD_REQUEST, "no such provider connection");
+    };
+    if provider.kind.subscription().is_some() && app.docker.cli_image.is_none() {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "this server does not offer subscription agents",
+        );
     }
     let created = match body.request_id.as_deref() {
         None => app
@@ -282,13 +314,20 @@ async fn create_agent(
 }
 
 /// What this agentd supports, for hive-api's public handshake.
+/// Subscriptions are offered only with an agent-cli image configured.
 async fn capabilities(State(app): State<App>, headers: HeaderMap) -> Response {
     guard!(app, headers);
-    Json(json!({
-        "capabilities": CAPABILITIES,
-        "providerKinds": ["anthropic", "openai-compatible", "openrouter"],
-    }))
-    .into_response()
+    let subscriptions = app.docker.cli_image.is_some();
+    let mut capabilities = CAPABILITIES.to_vec();
+    if subscriptions {
+        capabilities.extend(SUBSCRIPTION_CAPABILITIES);
+    }
+    let kinds: Vec<&str> = ProviderKind::ALL
+        .iter()
+        .filter(|k| subscriptions || k.subscription().is_none())
+        .map(|k| k.name())
+        .collect();
+    Json(json!({ "capabilities": capabilities, "providerKinds": kinds })).into_response()
 }
 
 /// Feature names clients may rely on. Add one per contract; never reuse.
@@ -300,6 +339,10 @@ const CAPABILITIES: &[&str] = &[
     "providers-v1",
     "provider-create-only-v1",
 ];
+
+/// With subscriptions: the `*-subscription` kinds (no key; the owner signs
+/// in on the server) and `POST /providers/{id}/check`.
+const SUBSCRIPTION_CAPABILITIES: &[&str] = &["subscription-providers-v1", "provider-check-v1"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -393,6 +436,16 @@ async fn delete_agent(
     }
 }
 
+/// A provider's view plus, for a subscription, its last sign-in check.
+fn provider_view(app: &App, provider: &Provider) -> serde_json::Value {
+    let mut view = provider.view();
+    if let Some(cli) = provider.kind.subscription() {
+        let last = app.sign_ins.lock().unwrap().get(cli).cloned();
+        view["signIn"] = last.unwrap_or(serde_json::Value::Null);
+    }
+    view
+}
+
 async fn list_providers(State(app): State<App>, headers: HeaderMap) -> Response {
     guard!(app, headers);
     let providers: Vec<_> = app
@@ -400,9 +453,49 @@ async fn list_providers(State(app): State<App>, headers: HeaderMap) -> Response 
         .providers()
         .await
         .iter()
-        .map(Provider::view)
+        .map(|p| provider_view(&app, p))
         .collect();
     Json(json!({ "providers": providers })).into_response()
+}
+
+/// Check a subscription's sign-in now: `{signedIn, models, error, checkedAt}`.
+/// Always 200 for a subscription connection; `signedIn` says how it went.
+async fn check_provider(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    guard!(app, headers);
+    let Some(provider) = app.store.provider(&id).await else {
+        return err(StatusCode::NOT_FOUND, "no such provider connection");
+    };
+    let Some(cli) = provider.kind.subscription() else {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "only subscription connections have a sign-in to check",
+        );
+    };
+    let _one_at_a_time = app.checks.lock().await;
+    let checked_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let result = match app.docker.check_login(cli).await {
+        Ok(answer) => {
+            let (signed_in, models, error) = docker::sign_in_result(&answer);
+            json!({
+                "signedIn": signed_in,
+                "models": models,
+                "error": error,
+                "checkedAt": checked_at,
+            })
+        }
+        Err(error) => json!({
+            "signedIn": false,
+            "models": [],
+            "error": error,
+            "checkedAt": checked_at,
+        }),
+    };
+    app.sign_ins.lock().unwrap().insert(cli, result.clone());
+    Json(result).into_response()
 }
 
 #[derive(Deserialize)]
@@ -425,6 +518,12 @@ async fn put_provider(
     Json(body): Json<ProviderBody>,
 ) -> Response {
     guard!(app, headers);
+    if body.kind.subscription().is_some() && app.docker.cli_image.is_none() {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "this server does not offer subscription agents",
+        );
+    }
     if body.create_only {
         return match app
             .store
@@ -476,8 +575,8 @@ async fn reconcile_one(app: &App, record: &AgentRecord, force: bool) {
         let record = &record;
         let container = app.docker.inspect(&record.id).await;
         let result = match (record.desired, record.auth_tag.is_some(), container) {
-            (Desired::Running, true, None) => match app.store.launch_env(record).await {
-                Ok(env) => app.docker.run(&record.id, &env).await,
+            (Desired::Running, true, None) => match app.store.launch(record).await {
+                Ok(launch) => app.docker.run(&record.id, &launch).await,
                 Err(e) => Err(e),
             },
             (Desired::Running, true, Some(c)) if c.should_start(force) => {
@@ -707,6 +806,9 @@ printf '%s\n' "$*" >> "$d/calls"
 last="${@: -1}"
 setting() { cat "$d/$1" 2>/dev/null || echo "$2"; }
 case "$1" in
+  volume|image) [ "$2" = inspect ] || exit 1
+       [ -f "$d/$1-$last" ] && { echo '[{}]'; exit 0; }
+       echo "Error: No such $1: $last" >&2; exit 1;;
   inspect|rm) case "$last" in *-profile) [ -f "$d/docker_down" ] && {
              echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1; };; esac;;&
   inspect) [ -f "$d/c-$last" ] && { cat "$d/c-$last"; exit 0; }
@@ -716,6 +818,9 @@ case "$1" in
          [ "$prev" = --name ] && n=$a; [ "$prev" = --env-file ] && envf=$a; prev=$a
        done
        case "$n" in
+         hive-login-check-*)
+           [ -f "$d/check" ] && { cat "$d/check"; exit 0; }
+           echo '{"signedIn":false,"error":"Authentication required"}'; exit 0;;
          *-profile)
            # The helper lives apart from this client, like a real container:
            # killing the client leaves it running; only `rm` stops it. It
@@ -828,11 +933,214 @@ esac
                 bin: bin.to_string_lossy().into(),
                 profile_timeout,
                 cleanup_timeout,
+                cli_image: Some("agent-cli-image".into()),
+                login_prefix: "hive_login-".into(),
+                cli_memory: "2g".into(),
+                check_timeout: Duration::from_secs(5),
             }),
             reconcile: Arc::new(tokio::sync::Mutex::new(())),
             profiles: Arc::default(),
+            sign_ins: Arc::default(),
+            checks: Arc::default(),
         };
         Fixture { app, dir }
+    }
+
+    async fn subscription_agent(fx: &Fixture) -> AgentRecord {
+        fx.app
+            .store
+            .put_provider("sub", ProviderKind::ClaudeSubscription, None, None)
+            .await
+            .unwrap();
+        let record = fx
+            .app
+            .store
+            .create_agent("Cleo", "", "sub", "claude-opus-5-5")
+            .await
+            .unwrap();
+        let tag = serde_json::json!(["auth", "ab".repeat(32), "", "cd".repeat(64)]).to_string();
+        let record = fx.app.store.authorize(&record.id, &tag).await.unwrap();
+        // It has a profile, so these tests see only the agent's own container.
+        fx.app
+            .store
+            .set_profile_published(&record.id)
+            .await
+            .unwrap();
+        fx.record(&record.id).await
+    }
+
+    /// A subscription agent waits for the owner's sign-in, then runs the
+    /// agent-cli image with only its sign-in volume mounted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_subscription_agent_starts_only_once_signed_in() {
+        let _serial = SERIAL.lock().await;
+        let fx = fixture(Duration::from_secs(10), Duration::from_secs(2)).await;
+        let a = subscription_agent(&fx).await;
+        reconcile_one(&fx.app, &a, false).await;
+        assert!(
+            fx.container(&a.id).is_empty(),
+            "no container before sign-in"
+        );
+        let error = fx.record(&a.id).await.last_error.unwrap_or_default();
+        assert!(error.contains("sudo ./hive login claude"), "{error}");
+        // The image is there but no sign-in volume yet: still waiting, and
+        // agentd never creates the volume itself.
+        fx.set("image-agent-cli-image", "");
+        reconcile_one(&fx.app, &a, false).await;
+        assert!(fx.container(&a.id).is_empty());
+        assert!(!fx.read("calls").contains("volume create"));
+        // Signed in: it starts, on the CLI image, with the volume at /login.
+        fx.set("volume-hive_login-claude", "");
+        reconcile_one(&fx.app, &a, false).await;
+        assert!(fx.container(&a.id).starts_with("true"));
+        assert_eq!(fx.record(&a.id).await.last_error, None);
+        let calls = fx.read("calls");
+        let run = calls
+            .lines()
+            .find(|l| l.contains("run --detach") && l.contains(&format!("hive-agent-{} ", a.id)))
+            .unwrap();
+        assert!(
+            run.contains("--mount type=volume,source=hive_login-claude,target=/login"),
+            "{run}"
+        );
+        assert!(run.ends_with(" agent-cli-image"), "{run}");
+        assert!(run.contains("--memory 2g"), "{run}");
+        // API-key agents still run the pinned agent image, with no mount.
+        let b = fx.agent("Beta").await;
+        reconcile_one(&fx.app, &b, false).await;
+        let calls = fx.read("calls");
+        let run = calls
+            .lines()
+            .find(|l| l.contains("run --detach") && l.contains(&format!("hive-agent-{} ", b.id)))
+            .unwrap();
+        assert!(!run.contains("--mount"), "{run}");
+        assert!(run.ends_with(" agent-image"), "{run}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn checking_a_sign_in_reports_models_or_the_reason() {
+        let _serial = SERIAL.lock().await;
+        let fx = fixture(Duration::from_secs(10), Duration::from_secs(2)).await;
+        subscription_agent(&fx).await;
+        let check = || async {
+            let response =
+                check_provider(State(fx.app.clone()), bearer(), Path("sub".into())).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let first = check().await;
+        assert_eq!(first["signedIn"], false);
+        assert!(first["error"]
+            .as_str()
+            .unwrap()
+            .contains("sudo ./hive login claude"));
+        fx.set("image-agent-cli-image", "");
+        fx.set("volume-hive_login-claude", "");
+        let second = check().await;
+        assert_eq!(second["signedIn"], false);
+        assert!(second["error"]
+            .as_str()
+            .unwrap()
+            .contains("Authentication required"));
+        fx.set(
+            "check",
+            "some progress line\n{\"signedIn\":true,\"models\":[\"default\",\"opus\",7]}",
+        );
+        let third = check().await;
+        assert_eq!(third["signedIn"], true);
+        assert_eq!(third["models"], serde_json::json!(["default", "opus"]));
+        assert_eq!(third["error"], serde_json::Value::Null);
+        fx.set("check", "<html>");
+        let garbled = check().await;
+        assert_eq!(
+            garbled["signedIn"], false,
+            "an unreadable answer is not a sign-in"
+        );
+        let calls = fx.read("calls");
+        let run = calls
+            .lines()
+            .rfind(|l| l.contains("hive-login-check-claude"))
+            .unwrap();
+        assert!(
+            run.contains("--entrypoint /opt/hive/bin/hive-check agent-cli-image claude"),
+            "{run}"
+        );
+        // The list shows the last check; API kinds have none.
+        let listed = list_providers(State(fx.app.clone()), bearer()).await;
+        let bytes = axum::body::to_bytes(listed.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let listed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let providers = listed["providers"].as_array().unwrap();
+        let sub = providers.iter().find(|p| p["id"] == "sub").unwrap();
+        assert_eq!(
+            sub["signIn"]["signedIn"], false,
+            "the last check, the garbled one"
+        );
+        assert!(sub["signIn"]["checkedAt"].is_string());
+        let api = providers.iter().find(|p| p["id"] == "p").unwrap();
+        assert!(api.get("signIn").is_none());
+        let refused = check_provider(State(fx.app.clone()), bearer(), Path("p".into())).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subscriptions_are_offered_only_with_a_cli_image() {
+        let _serial = SERIAL.lock().await;
+        let fx = fixture(Duration::from_secs(10), Duration::from_secs(2)).await;
+        let body = |r: Response| async move {
+            let bytes = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let with = body(capabilities(State(fx.app.clone()), bearer()).await).await;
+        assert!(with["providerKinds"]
+            .as_array()
+            .unwrap()
+            .contains(&"grok-subscription".into()));
+        assert!(with["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&"provider-check-v1".into()));
+        let mut docker = (*fx.app.docker).clone();
+        docker.cli_image = None;
+        let app = App {
+            docker: Arc::new(docker),
+            ..fx.app.clone()
+        };
+        let without = body(capabilities(State(app.clone()), bearer()).await).await;
+        assert_eq!(
+            without["providerKinds"],
+            serde_json::json!(["anthropic", "openai-compatible", "openrouter"])
+        );
+        assert!(!without["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&"provider-check-v1".into()));
+        let put = put_provider(
+            State(app),
+            bearer(),
+            Path("claude".into()),
+            Json(
+                serde_json::from_value(serde_json::json!({"kind": "claude-subscription"})).unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(put.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn login_prefixes_are_volume_names() {
+        assert_eq!(login_prefix(None).unwrap(), "hive_login-");
+        assert_eq!(
+            login_prefix(Some("hivereview_login-".into())).unwrap(),
+            "hivereview_login-"
+        );
+        for bad in ["", "-x", "a b", "a/b", "x;rm"] {
+            assert!(login_prefix(Some(bad.into())).is_err(), "{bad:?}");
+        }
     }
 
     async fn timed(f: impl std::future::Future<Output = ()>) -> Duration {

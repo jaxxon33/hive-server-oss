@@ -168,6 +168,11 @@ services:
       AGENTD_RELAY_URL: ${RELAY_URL}
       # <public name>:host-gateway, set by setup.sh when the address is a name.
       AGENTD_AGENT_ADD_HOST: ${AGENT_ADD_HOST:-}
+      # Subscription agents (Claude, ChatGPT, Antigravity, Grok on the owner's
+      # own plan): the agent-cli image below, and the sign-in volumes that
+      # `./hive login <cli>` creates as <prefix><cli>.
+      AGENTD_CLI_IMAGE: hive-agent-cli:${HIVE_SERVER_COMMIT:-local}
+      AGENTD_LOGIN_VOLUME_PREFIX: ${COMPOSE_PROJECT_NAME:-hive}_login-
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - agentd:/data
@@ -175,6 +180,13 @@ services:
       - ./state/agentd-token:/run/hive/agentd-token:ro
     restart: unless-stopped
     networks: [hive]
+
+  # Build-only: the image subscription agents run (see agent-cli/). Built the
+  # first time the owner runs `./hive login`, never started by compose.
+  agent-cli:
+    image: hive-agent-cli:${HIVE_SERVER_COMMIT:-local}
+    build: ./agent-cli
+    profiles: [subscriptions]
 
   caddy:
     image: caddy:2-alpine@sha256:ae5e525ca6773b0a4ce579c774cb39b3147e1576084139229517bdbcfe3ed812

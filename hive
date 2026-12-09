@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Owner commands for this Hive server.
+#
+#   sudo ./hive login claude|chatgpt|antigravity|grok
+#       Sign in to your own plan, so agents on that connection use it.
+#   sudo ./hive logout claude|chatgpt|antigravity|grok
+#       Remove that sign-in from this server.
+#   sudo ./hive logins
+#       Show which sign-ins this server has.
+#
+# The sign-in runs the vendor's own app (Claude Code, Codex, the Antigravity
+# CLI or the Grok Build CLI) in a throwaway container, in your terminal: it
+# shows a link, you finish in your browser, and the app stores the result in
+# a Docker volume on this server. Hive never reads, copies or sends it, and
+# backups leave it out (sign in again after a restore). Only agents on that
+# kind of connection mount it, and they answer only you.
+set -euo pipefail
+cd "$(dirname "$0")"
+. scripts/lib.sh
+
+CLIS="claude chatgpt antigravity grok"
+
+usage() {
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+known() { case " $CLIS " in *" $1 "*) return 0;; esac; return 1; }
+
+label() {
+  case "$1" in
+    claude) echo "Claude (Claude Code)";;
+    chatgpt) echo "ChatGPT (Codex)";;
+    antigravity) echo "Google (Antigravity CLI)";;
+    grok) echo "Grok (Grok Build CLI)";;
+  esac
+}
+
+cli_image() { dc --profile subscriptions config --images agent-cli; }
+
+login() {
+  local cli="$1" vol image created=0
+  [ -t 0 ] && [ -t 1 ] || die "run this in your own terminal: it shows a sign-in link and waits for you"
+  vol="$(volume_name "login-$cli")"
+  log "Preparing the agent apps (the first time downloads about 1.5 GB)..."
+  dc --profile subscriptions build --quiet agent-cli
+  image="$(cli_image)"
+  if ! docker volume inspect "$vol" >/dev/null 2>&1; then
+    docker volume create --label hive=login --label "hive.login=$cli" "$vol" >/dev/null
+    created=1
+  fi
+  echo
+  echo "Sign in to $(label "$cli") with your own account."
+  echo "Never paste the code or link into a chat, Hive included."
+  echo
+  if docker run --rm -it --name "hive-login-$cli" \
+      --cap-drop ALL --security-opt no-new-privileges --memory 2g --pids-limit 256 \
+      --mount "type=volume,source=$vol,target=/login" \
+      --entrypoint /opt/hive/bin/hive-login "$image" "$cli"; then
+    echo
+    echo "Signed in. In Hive, open your agent settings and choose Check sign-in."
+    echo "Agents on this connection start within a minute."
+  else
+    # A sign-in that did not finish must not look like one.
+    [ "$created" = 1 ] && docker volume rm "$vol" >/dev/null 2>&1 || true
+    die "the sign-in did not finish; run this again to retry"
+  fi
+}
+
+logout() {
+  local cli="$1" vol image
+  vol="$(volume_name "login-$cli")"
+  docker volume inspect "$vol" >/dev/null 2>&1 || { echo "Not signed in to $(label "$cli")."; return; }
+  if [ -t 0 ]; then
+    read -rp "Remove the $(label "$cli") sign-in from this server? [y/N] " answer
+    [[ "$answer" == [yY]* ]] || exit 1
+  fi
+  # Agent containers keep the volume in use, so empty it first; that signs
+  # out every agent on it the next time it starts.
+  image="$(cli_image)"
+  docker run --rm --mount "type=volume,source=$vol,target=/login" --entrypoint /bin/sh "$image" \
+    -c 'find /login -mindepth 1 -delete' \
+    || die "could not empty the sign-in volume $vol"
+  if docker volume rm "$vol" >/dev/null 2>&1; then
+    echo "Signed out of $(label "$cli")."
+  else
+    echo "Signed out of $(label "$cli"). Agents that are running now keep their session until they stop;"
+    echo "stop them in Hive. (The empty volume $vol stays until they are deleted.)"
+  fi
+}
+
+logins() {
+  local cli vol any=0
+  for cli in $CLIS; do
+    vol="$(volume_name "login-$cli")"
+    if docker volume inspect "$vol" >/dev/null 2>&1; then
+      echo "$cli: signed in (volume $vol). Check it from Hive: Check sign-in."
+      any=1
+    fi
+  done
+  [ "$any" = 1 ] || echo "No sign-ins yet. Run: sudo ./hive login claude|chatgpt|antigravity|grok"
+}
+
+case "${1:-}" in
+  login|logout) [ $# -eq 2 ] && known "$2" || usage; "$1" "$2";;
+  logins) [ $# -eq 1 ] || usage; logins;;
+  *) usage;;
+esac

@@ -1,0 +1,49 @@
+// node acp-check.js <cli>: is this CLI signed in? Opens one session through
+// the same adapter an agent runs (bin/<cli>-acp) and prints one JSON line:
+// {"signedIn":true,"models":[...]} or {"signedIn":false,"error":"..."}.
+// Claude Code opens sessions even when signed out, so for it the CLI's own
+// `auth status` decides. Exits 0 whenever it could answer; the JSON says how.
+'use strict'
+const { spawn, execFileSync } = require('child_process')
+const readline = require('readline')
+
+const cli = process.argv[2]
+const done = (signedIn, extra) => { process.stdout.write(JSON.stringify({ signedIn, ...extra }) + '\n'); process.exit(0) }
+if (!['claude', 'chatgpt', 'antigravity', 'grok'].includes(cli)) done(false, { error: 'unknown CLI' })
+
+if (cli === 'claude') {
+  let status = {}
+  try {
+    status = JSON.parse(execFileSync('/opt/hive-cli/node_modules/@anthropic-ai/claude-code-linux-x64/claude', ['auth', 'status', '--json'],
+      { env: { ...process.env, CLAUDE_CONFIG_DIR: '/login' }, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'] }))
+  } catch { /* signed out: non-zero exit */ }
+  if (status.loggedIn !== true) done(false, { error: 'Claude is not signed in' })
+  if (status.authMethod !== 'claude.ai') done(false, { error: 'Claude is signed in without a Claude subscription' })
+}
+
+const agent = spawn(`/opt/hive/bin/${cli}-acp`, [], { stdio: ['pipe', 'pipe', 'ignore'] })
+const waiting = new Map()
+let next = 0
+readline.createInterface({ input: agent.stdout }).on('line', line => {
+  let m; try { m = JSON.parse(line) } catch { return }
+  if (m.id !== undefined && !m.method && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id) }
+})
+agent.on('exit', () => done(false, { error: `the ${cli} app exited` }))
+const request = (method, params) => new Promise(resolve => {
+  const id = ++next; waiting.set(id, resolve)
+  agent.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+})
+setTimeout(() => done(false, { error: `the ${cli} app did not answer in time` }), 75000).unref()
+
+;(async () => {
+  const init = await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'hive-check', version: '1' } })
+  if (init.error) done(false, { error: init.error.message })
+  const session = await request('session/new', { cwd: process.cwd(), mcpServers: [] })
+  if (session.error) done(false, { error: [session.error.message, session.error.data].filter(x => typeof x === 'string').join(': ') })
+  const r = session.result ?? {}
+  const models = new Set()
+  for (const o of r.configOptions ?? []) if (o.category === 'model' || o.id === 'model') for (const v of o.options ?? []) if (v.value) models.add(v.value)
+  for (const m of r.models?.availableModels ?? []) if (m.modelId) models.add(m.modelId)
+  agent.removeAllListeners('exit'); agent.kill()
+  done(true, { models: [...models] })
+})()

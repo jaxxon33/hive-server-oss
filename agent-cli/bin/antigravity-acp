@@ -1,0 +1,5 @@
+#!/bin/sh
+# Antigravity CLI (the user's Google plan) over ACP. Its sign-in and settings
+# are kept under HOME=/login (~/.gemini), only for this process.
+export HOME=/login AGY_CLI_DISABLE_AUTO_UPDATE=true
+exec /opt/hive-cli/agy/antigravity acp --disable-telemetry
