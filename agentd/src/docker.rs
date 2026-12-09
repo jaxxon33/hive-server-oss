@@ -138,9 +138,11 @@ fn is_missing(error: &str) -> bool {
     e.contains("no such volume") || e.contains("no such image") || e.contains("no such object")
 }
 
-/// Name of the short-lived container that checks a subscription sign-in.
+/// Name of one sign-in check's short-lived container: unique per attempt,
+/// so a late cleanup of a timed-out attempt can only remove that attempt.
 fn check_name(cli: &str) -> String {
-    format!("hive-login-check-{cli}")
+    let attempt = uuid::Uuid::new_v4().simple().to_string();
+    format!("hive-login-check-{cli}-{}", &attempt[..12])
 }
 
 /// What to tell the owner when a subscription has no sign-in yet.
@@ -307,13 +309,16 @@ impl Docker {
     /// by `check_timeout`; the container is removed however it ends.
     pub async fn check_login(&self, cli: &str) -> Result<serde_json::Value, String> {
         // The whole check, Docker preparation included, within the cap.
-        match tokio::time::timeout(self.check_timeout, self.check_login_unbounded(cli)).await {
+        let name = check_name(cli);
+        match tokio::time::timeout(self.check_timeout, self.check_login_unbounded(cli, &name)).await
+        {
             Ok(result) => result,
             Err(_) => {
-                // Answer now; remove the check container in the background
-                // (bounded too), so a stuck Docker cannot hold the reply.
+                // Answer now; remove this attempt's container in the
+                // background (bounded too), so a stuck Docker cannot hold the
+                // reply. A retry runs under another name, so this removal can
+                // never reach it.
                 let docker = self.clone();
-                let name = check_name(cli);
                 tokio::spawn(async move {
                     let _ = tokio::time::timeout(
                         docker.cleanup_timeout,
@@ -326,17 +331,19 @@ impl Docker {
         }
     }
 
-    async fn check_login_unbounded(&self, cli: &str) -> Result<serde_json::Value, String> {
+    async fn check_login_unbounded(
+        &self,
+        cli: &str,
+        name: &str,
+    ) -> Result<serde_json::Value, String> {
         let (image, volume) = self.subscription_ready(cli).await?;
-        let name = check_name(cli);
         let mount = format!("type=volume,source={volume},target=/login");
         let label = format!("hive.login-check={cli}");
-        let _ = self.cmd(&["rm", "--force", &name]).await;
         let mut args: Vec<&str> = vec![
             "run",
             "--rm",
             "--name",
-            &name,
+            name,
             "--label",
             &label,
             "--network",

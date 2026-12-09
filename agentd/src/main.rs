@@ -864,7 +864,8 @@ case "$1" in
   stop|start) [ -f "$d/c-$last" ] || exit 1
        [ "$1" = stop ] && echo 'false|exited|0|0|t' > "$d/c-$last" || echo 'true|running|0|0|t' > "$d/c-$last";;
   rm) case "$last" in *-profile) sleep "$(setting rm_sleep 0)";;
-         hive-login-check-*) [ -f "$d/check_hang" ] && sleep 30;; esac; rm -f "$d/c-$last";;
+         hive-login-check-*) [ -f "$d/check_hang" ] && sleep 30
+           while [ -f "$d/rm_hold" ]; do sleep 0.05; done;; esac; rm -f "$d/c-$last";;
 esac
 "#;
 
@@ -1121,6 +1122,37 @@ esac
             "{hung}"
         );
         std::fs::remove_file(fx.dir.path().join("check_hang")).unwrap();
+
+        // A retry while the timed-out attempt's cleanup is still pending:
+        // the cleanup reaches Docker only after the retry started, and must
+        // name the first attempt's container, never the retry's.
+        fx.set("check_hang", "1");
+        fx.set("rm_hold", "1");
+        let timed_out = check().await;
+        assert_eq!(timed_out["signedIn"], false);
+        std::fs::remove_file(fx.dir.path().join("check_hang")).unwrap();
+        fx.set("check", r#"{"signedIn":true,"models":[]}"#);
+        let retry = check().await;
+        assert_eq!(retry["signedIn"], true, "{retry}");
+        std::fs::remove_file(fx.dir.path().join("rm_hold")).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let calls = fx.read("calls");
+        let runs: Vec<&str> = calls
+            .lines()
+            .filter(|l| l.starts_with("run --rm --name hive-login-check-claude-"))
+            .map(|l| l.split_whitespace().nth(3).unwrap())
+            .collect();
+        let (first, second) = (runs[runs.len() - 2], runs[runs.len() - 1]);
+        assert_ne!(first, second, "each attempt has its own container");
+        let removed: Vec<&str> = calls
+            .lines()
+            .filter_map(|l| l.strip_prefix("rm --force "))
+            .collect();
+        assert!(removed.contains(&first), "{calls}");
+        assert!(
+            !removed.contains(&second),
+            "the retry's container was removed: {calls}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
