@@ -5,7 +5,9 @@ dc() { if docker compose version >/dev/null 2>&1; then docker compose "$@"; else
 log() { echo "[$(date -u +%H:%M:%S)] $*" >&2; }
 die() { echo "error: $*" >&2; exit 1; }
 
-PROJECT="${COMPOSE_PROJECT_NAME:-hive}"
+# The compose project, as Compose itself picks it: the environment, then .env.
+PROJECT="${COMPOSE_PROJECT_NAME:-$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null | tail -1)}"
+PROJECT="${PROJECT:-hive}"
 volume_name() { echo "${PROJECT}_$1"; }
 
 protect_state_files() {
