@@ -310,7 +310,17 @@ impl Docker {
         match tokio::time::timeout(self.check_timeout, self.check_login_unbounded(cli)).await {
             Ok(result) => result,
             Err(_) => {
-                let _ = self.cmd(&["rm", "--force", &check_name(cli)]).await;
+                // Answer now; remove the check container in the background
+                // (bounded too), so a stuck Docker cannot hold the reply.
+                let docker = self.clone();
+                let name = check_name(cli);
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(
+                        docker.cleanup_timeout,
+                        docker.cmd(&["rm", "--force", &name]),
+                    )
+                    .await;
+                });
                 Err("the sign-in check timed out; try again".into())
             }
         }

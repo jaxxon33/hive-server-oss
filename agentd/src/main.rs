@@ -863,7 +863,8 @@ case "$1" in
        echo 'true|running|0|0|t' > "$d/c-$n";;
   stop|start) [ -f "$d/c-$last" ] || exit 1
        [ "$1" = stop ] && echo 'false|exited|0|0|t' > "$d/c-$last" || echo 'true|running|0|0|t' > "$d/c-$last";;
-  rm) case "$last" in *-profile) sleep "$(setting rm_sleep 0)";; esac; rm -f "$d/c-$last";;
+  rm) case "$last" in *-profile) sleep "$(setting rm_sleep 0)";;
+         hive-login-check-*) [ -f "$d/check_hang" ] && sleep 30;; esac; rm -f "$d/c-$last";;
 esac
 "#;
 
@@ -1104,7 +1105,8 @@ esac
         let busy = check_provider(State(fx.app.clone()), bearer(), Path("sub".into())).await;
         assert_eq!(busy.status(), StatusCode::CONFLICT);
         drop(held);
-        // The cap covers the whole check: a hung Docker still ends in time.
+        // The cap covers the whole check: with Docker hung on both the run
+        // and the removal, the answer still comes in time.
         fx.set("check_hang", "1");
         let start = Instant::now();
         let hung = check().await;
