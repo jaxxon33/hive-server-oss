@@ -123,7 +123,8 @@ the **Antigravity CLI** (Google AI plan) or the **Grok Build CLI** (Grok plan).
    The first run downloads the apps (about 1.5 GB). The vendor's app then
    shows a link and, for some, a code. Open the link on any device, sign in
    with **your own** account and finish there. ChatGPT may ask you to turn on
-   device code sign-in in ChatGPT's security settings first.
+   device code sign-in in ChatGPT's security settings first. Grok asks how to
+   sign in: choose **Sign in with Grok**.
 3. Back in Hive, choose **Check sign-in**. It lists the models your plan
    offers. Create the agent with that connection and one of those models.
 
