@@ -2,14 +2,20 @@
 // the same adapter an agent runs (bin/<cli>-acp) and prints one JSON line:
 // {"signedIn":true,"models":[...]} or {"signedIn":false,"error":"..."}.
 // Claude Code opens sessions even when signed out, so for it the CLI's own
-// `auth status` decides. Exits 0 whenever it could answer; the JSON says how.
+// `auth status` decides; Grok's sessions open too slowly, so its own `whoami`
+// does. Exits 0 whenever it could answer; the JSON says how.
 'use strict'
-const { spawn, execFileSync } = require('child_process')
+const { spawn, execFile, execFileSync } = require('child_process')
 const readline = require('readline')
 
 const cli = process.argv[2]
 const done = (signedIn, extra) => { process.stdout.write(JSON.stringify({ signedIn, ...extra }) + '\n'); process.exit(0) }
 if (!['claude', 'chatgpt', 'antigravity', 'grok'].includes(cli)) done(false, { error: 'unknown CLI' })
+
+// 24 s by default: inside agentd's 28 s cap, inside the apps' 30 s request
+// limit. `./hive login` allows longer (HIVE_CHECK_DEADLINE_MS); no app waits there.
+const deadline = Math.min(Math.max(Number(process.env.HIVE_CHECK_DEADLINE_MS) || 24000, 1000), 120000)
+setTimeout(() => done(false, { error: `the ${cli} app did not answer in time; try Check sign-in again` }), deadline).unref()
 
 if (cli === 'claude') {
   let status = {}
@@ -21,6 +27,25 @@ if (cli === 'claude') {
   if (status.authMethod !== 'claude.ai') done(false, { error: 'Claude is signed in without a Claude subscription' })
 }
 
+if (cli === 'grok') {
+  // A Grok session takes ~20 s to open in a fresh container, too slow for the
+  // apps' 30 s request. Ask the CLI itself, side by side: `whoami` (~6 s)
+  // decides, `models` (~15 s) lists the plan's models. Neither output leaves
+  // this check except the model names (whoami prints the account's email).
+  const grok = (args, timeout) => new Promise(resolve => {
+    execFile('/opt/hive-cli/grok/grok', ['--no-auto-update', ...args], { env: { ...process.env, GROK_HOME: '/login' }, timeout, encoding: 'utf8' },
+      (error, stdout) => resolve(error ? null : stdout))
+  })
+  Promise.all([grok(['whoami'], deadline - 2000), grok(['models'], deadline - 2000)]).then(([who, list]) => {
+    if (!who || !/Logged in/i.test(who)) done(false, { error: 'Grok is not signed in' })
+    const models = [...(list ?? '').matchAll(/^\s+[-*] (\S+)/gm)].map(m => m[1])
+    done(true, { models })
+  })
+} else {
+  session()
+}
+
+function session() {
 const agent = spawn(`/opt/hive/bin/${cli}-acp`, [], { stdio: ['pipe', 'pipe', 'ignore'] })
 const waiting = new Map()
 let next = 0
@@ -33,10 +58,7 @@ const request = (method, params) => new Promise(resolve => {
   const id = ++next; waiting.set(id, resolve)
   agent.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
 })
-// 24 s by default: inside agentd's 28 s cap, inside the apps' 30 s request
-// limit. `./hive login` allows longer (HIVE_CHECK_DEADLINE_MS); no app waits there.
-const deadline = Math.min(Math.max(Number(process.env.HIVE_CHECK_DEADLINE_MS) || 24000, 1000), 120000)
-setTimeout(() => done(false, { error: `the ${cli} app did not answer in time; try Check sign-in again` }), deadline).unref()
+
 
 ;(async () => {
   // The handshake the pinned buzz-acp opens with (acp.rs build_initialize_params),
@@ -52,3 +74,4 @@ setTimeout(() => done(false, { error: `the ${cli} app did not answer in time; tr
   agent.removeAllListeners('exit'); agent.kill()
   done(true, { models: [...models] })
 })()
+}
