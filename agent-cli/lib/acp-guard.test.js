@@ -2,7 +2,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert')
-const { ownerOf, promptAllowed } = require('./acp-guard.js')
+const { ownerOf, promptAllowed, fromClientDecision, withoutSteering } = require('./acp-guard.js')
 
 const OWNER = 'a'.repeat(64), SIBLING = 'b'.repeat(64), STRANGER = 'c'.repeat(64)
 const ID = 'e'.repeat(64)
@@ -30,4 +30,24 @@ test('only turns every event of which the owner signed reach the app', () => {
   ]
   for (const [name, params, want] of cases) assert.equal(promptAllowed(params, OWNER), want, name)
   assert.equal(promptAllowed(prompt(block(OWNER, 'hi')), null), false, 'no owner known: fail closed')
+})
+
+test('steering never reaches the app, and the app never offers it', () => {
+  const rpc = (method, params, id = 7) => ({ jsonrpc: '2.0', id, method, params })
+  for (const method of ['_session/steering', '_goose/unstable/session/steer']) {
+    // Refused even when the owner sent the words: the checked path is a new prompt.
+    const d = fromClientDecision(rpc(method, { sessionId: 's', prompt: [{ type: 'text', text: block(OWNER, 'more') }] }), OWNER)
+    assert.equal(d.forward, false, method)
+    assert.equal(d.reply.id, 7)
+    assert.ok(d.reply.error, method)
+  }
+  assert.equal(fromClientDecision(rpc('session/prompt', prompt(block(SIBLING, 'x'))), OWNER).reply.result.stopReason, 'refusal')
+  assert.equal(fromClientDecision(rpc('session/prompt', prompt(block(OWNER, 'x'))), OWNER).forward, true)
+  for (const m of [rpc('initialize', {}), rpc('session/new', { cwd: '/' }), rpc('session/cancel', { sessionId: 's' }), 'not json'])
+    assert.equal(fromClientDecision(m, OWNER).forward, true)
+  const init = { jsonrpc: '2.0', id: 0, result: { protocolVersion: 1, _meta: { steering: { supported: true }, sessionRead: { supported: true } } } }
+  const out = withoutSteering(init)
+  assert.equal(out.result._meta.steering, undefined)
+  assert.deepEqual(out.result._meta.sessionRead, { supported: true })
+  assert.equal(withoutSteering({ jsonrpc: '2.0', id: 0, result: {} }).result._meta, undefined)
 })

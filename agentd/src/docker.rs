@@ -306,6 +306,17 @@ impl Docker {
     /// JSON answer (see `sign_in_result`), or why it could not run. Bounded
     /// by `check_timeout`; the container is removed however it ends.
     pub async fn check_login(&self, cli: &str) -> Result<serde_json::Value, String> {
+        // The whole check, Docker preparation included, within the cap.
+        match tokio::time::timeout(self.check_timeout, self.check_login_unbounded(cli)).await {
+            Ok(result) => result,
+            Err(_) => {
+                let _ = self.cmd(&["rm", "--force", &check_name(cli)]).await;
+                Err("the sign-in check timed out; try again".into())
+            }
+        }
+    }
+
+    async fn check_login_unbounded(&self, cli: &str) -> Result<serde_json::Value, String> {
         let (image, volume) = self.subscription_ready(cli).await?;
         let name = check_name(cli);
         let mount = format!("type=volume,source={volume},target=/login");
@@ -337,15 +348,7 @@ impl Docker {
             args.extend(["--add-host", host]);
         }
         args.extend([image.as_str(), cli]);
-        let result = tokio::time::timeout(self.check_timeout, self.cmd(&args)).await;
-        let result = match result {
-            Ok(result) => result,
-            Err(_) => {
-                let _ = self.cmd(&["rm", "--force", &name]).await;
-                return Err("the sign-in check timed out".into());
-            }
-        };
-        let out = result.map_err(|e| {
+        let out = self.cmd(&args).await.map_err(|e| {
             let e: String = e.chars().take(600).collect();
             format!("the sign-in check could not run: {e}")
         })?;

@@ -475,7 +475,14 @@ async fn check_provider(
             "only subscription connections have a sign-in to check",
         );
     };
-    let _one_at_a_time = app.checks.lock().await;
+    // One at a time, and never queued behind another: a waiting request
+    // would outlive the apps' 30 s limit.
+    let Ok(_one_at_a_time) = app.checks.try_lock() else {
+        return err(
+            StatusCode::CONFLICT,
+            "a sign-in check is already running; try again in a moment",
+        );
+    };
     let checked_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let result = match app.docker.check_login(cli).await {
         Ok(answer) => {
@@ -819,6 +826,7 @@ case "$1" in
        done
        case "$n" in
          hive-login-check-*)
+           [ -f "$d/check_hang" ] && sleep 30
            [ -f "$d/check" ] && { cat "$d/check"; exit 0; }
            echo '{"signedIn":false,"error":"Authentication required"}'; exit 0;;
          *-profile)
@@ -1091,6 +1099,26 @@ esac
         assert!(api.get("signIn").is_none());
         let refused = check_provider(State(fx.app.clone()), bearer(), Path("p".into())).await;
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        // A second check while one runs is told so at once, not queued.
+        let held = fx.app.checks.clone().try_lock_owned().unwrap();
+        let busy = check_provider(State(fx.app.clone()), bearer(), Path("sub".into())).await;
+        assert_eq!(busy.status(), StatusCode::CONFLICT);
+        drop(held);
+        // The cap covers the whole check: a hung Docker still ends in time.
+        fx.set("check_hang", "1");
+        let start = Instant::now();
+        let hung = check().await;
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(hung["signedIn"], false);
+        assert!(
+            hung["error"].as_str().unwrap().contains("timed out"),
+            "{hung}"
+        );
+        std::fs::remove_file(fx.dir.path().join("check_hang")).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

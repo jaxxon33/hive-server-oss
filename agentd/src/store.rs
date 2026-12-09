@@ -278,6 +278,9 @@ impl Provider {
             push("BUZZ_ACP_MODEL", model.into());
             push("BUZZ_ACP_RESPOND_TO", "owner-only".into());
             push("BUZZ_ACP_ALLOWED_RESPOND_TO", "owner-only".into());
+            // No mid-turn steering: every event reaches the app as a new
+            // session/prompt, the one path agent-cli's owner gate checks.
+            push("BUZZ_ACP_MULTIPLE_EVENT_HANDLING", "queue".into());
             return env;
         }
         push("BUZZ_ACP_AGENT_COMMAND", "buzz-agent".into());
@@ -1031,6 +1034,7 @@ mod tests {
         assert_eq!(get("BUZZ_ACP_MODEL"), Some("gpt-6"));
         assert_eq!(get("BUZZ_ACP_RESPOND_TO"), Some("owner-only"));
         assert_eq!(get("BUZZ_ACP_ALLOWED_RESPOND_TO"), Some("owner-only"));
+        assert_eq!(get("BUZZ_ACP_MULTIPLE_EVENT_HANDLING"), Some("queue"));
         assert_eq!(get("BUZZ_AUTH_TAG"), record.auth_tag.as_deref());
         for absent in [
             "BUZZ_AGENT_PROVIDER",

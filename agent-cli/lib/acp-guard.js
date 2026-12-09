@@ -12,6 +12,11 @@
 // 2. Grok wants `authenticate {methodId: "cached_token"}` before the first
 //    session (docs.grok.com/build/cli/headless-scripting#acp), which buzz-acp
 //    does not send. When Grok's `initialize` answer offers it, this sends it.
+// 3. No steering. buzz-acp can deliver a new mention into a running turn
+//    through a steering extension; those requests are refused, and the
+//    apps' steering capability is removed from their initialize answer, so
+//    buzz-acp sends a new, checked session/prompt instead. (agentd also runs
+//    these agents in queue mode, which never steers.)
 // Everything else is relayed unchanged, line by line.
 'use strict'
 const { spawn } = require('child_process')
@@ -50,6 +55,35 @@ function promptAllowed(params, owner) {
   return found.length > 0 && found.every(a => a === owner)
 }
 
+// Requests that carry someone's words to the app. Steering (the mid-turn
+// extensions buzz-acp uses) is refused outright: the gate also hides the
+// apps' steering capability, so buzz-acp falls back to a new session/prompt,
+// which is checked like any other.
+const STEER_METHODS = new Set(['_session/steering', '_goose/unstable/session/steer'])
+
+/** What to do with one client (buzz-acp) message: `{forward: true}` or
+ * `{forward: false, reply}` where `reply` answers a refused request. */
+function fromClientDecision(m, owner) {
+  if (!m || typeof m !== 'object' || typeof m.method !== 'string') return { forward: true }
+  const refuse = (reply) => ({ forward: false, reply: m.id === undefined ? null : reply })
+  if (STEER_METHODS.has(m.method)) {
+    return refuse({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'steering is not available for this agent' } })
+  }
+  if (m.method === 'session/prompt' && !promptAllowed(m.params, owner)) {
+    return refuse({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'refusal' } })
+  }
+  return { forward: true }
+}
+
+/** The app's answer to initialize, with its steering capability removed. */
+function withoutSteering(m) {
+  if (m?.result?._meta && 'steering' in m.result._meta) {
+    const { steering, ...meta } = m.result._meta
+    return { ...m, result: { ...m.result, _meta: meta } }
+  }
+  return m
+}
+
 function main() {
   const [cli, command, ...args] = process.argv.slice(2)
   const owner = ownerOf(process.env.BUZZ_AUTH_TAG)
@@ -67,9 +101,10 @@ function main() {
     let m = null
     try { m = JSON.parse(line) } catch { /* not JSON: relay */ }
     if (m && m.method === 'initialize' && initId === null) initId = m.id
-    if (m && m.method === 'session/prompt' && m.id !== undefined && !promptAllowed(m.params, owner)) {
-      process.stderr.write('hive: refused a turn not asked for by the owner\n')
-      toClient({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'refusal' } })
+    const decision = fromClientDecision(m, owner)
+    if (!decision.forward) {
+      process.stderr.write(`hive: refused ${m.method}: not asked for by the owner\n`)
+      if (decision.reply) toClient(decision.reply)
       return
     }
     toApp(line)
@@ -85,10 +120,11 @@ function main() {
       lines.forEach(fromClient)
       return
     }
-    toClient(line)
-    if (cli === 'grok' && m && initId !== null && m.id === initId && !m.method) {
+    const isInitAnswer = m && initId !== null && initId !== undefined && m.id === initId && !m.method
+    toClient(isInitAnswer ? withoutSteering(m) : line)
+    if (isInitAnswer) {
       initId = undefined
-      if ((m.result?.authMethods ?? []).some(a => a.id === 'cached_token')) {
+      if (cli === 'grok' && (m.result?.authMethods ?? []).some(a => a.id === 'cached_token')) {
         held = []
         toApp(JSON.stringify({ jsonrpc: '2.0', id: AUTH_ID, method: 'authenticate', params: { methodId: 'cached_token', _meta: { headless: true } } }))
       }
@@ -96,5 +132,5 @@ function main() {
   })
 }
 
-module.exports = { ownerOf, authors, promptAllowed }
+module.exports = { ownerOf, authors, promptAllowed, fromClientDecision, withoutSteering }
 if (require.main === module) main()
