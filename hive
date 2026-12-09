@@ -42,7 +42,9 @@ cli_image() { dc --profile subscriptions config --images agent-cli; }
 # and fails unless the app is signed in.
 verify() {
   local cli="$1" volume="$2" image="$3" result
+  # No app request is waiting here, so allow a slow first start (Grok).
   result="$(docker run --rm --cap-drop ALL --security-opt no-new-privileges --memory 2g \
+      --env HIVE_CHECK_DEADLINE_MS=90000 \
       --mount "type=volume,source=$volume,target=/login" \
       --entrypoint /opt/hive/bin/hive-check "$image" "$cli" 2>/dev/null | tail -1)"
   case "$result" in
@@ -71,9 +73,11 @@ login() {
     docker volume create --label hive=login-pending "$pending" >/dev/null
     # Containers that used it can hold the volume for a few seconds, so retry.
     # A leftover "-pending" volume is harmless: agentd ignores it, and the
-    # next login removes it first.
-    trap 'docker rm -f "hive-login-$cli" >/dev/null 2>&1
-          for _ in $(seq 15); do docker volume rm -f "$pending" >/dev/null 2>&1 && break; sleep 1; done' EXIT
+    # next login removes it first. The names are expanded now: the trap runs
+    # after this function's locals are gone.
+    # shellcheck disable=SC2064
+    trap "docker rm -f 'hive-login-$cli' >/dev/null 2>&1
+          for _ in \$(seq 15); do docker volume rm -f '$pending' >/dev/null 2>&1 && break; sleep 1; done" EXIT
     trap 'exit 130' INT TERM HUP   # so the EXIT cleanup also runs when interrupted
     target="$pending"
   fi

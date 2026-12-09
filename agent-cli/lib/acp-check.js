@@ -33,8 +33,10 @@ const request = (method, params) => new Promise(resolve => {
   const id = ++next; waiting.set(id, resolve)
   agent.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
 })
-// Inside agentd's 28 s cap, which is inside the apps' 30 s request limit.
-setTimeout(() => done(false, { error: `the ${cli} app did not answer in time; try Check sign-in again` }), 24000).unref()
+// 24 s by default: inside agentd's 28 s cap, inside the apps' 30 s request
+// limit. `./hive login` allows longer (HIVE_CHECK_DEADLINE_MS); no app waits there.
+const deadline = Math.min(Math.max(Number(process.env.HIVE_CHECK_DEADLINE_MS) || 24000, 1000), 120000)
+setTimeout(() => done(false, { error: `the ${cli} app did not answer in time; try Check sign-in again` }), deadline).unref()
 
 ;(async () => {
   // The handshake the pinned buzz-acp opens with (acp.rs build_initialize_params),
