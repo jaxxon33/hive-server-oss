@@ -7,6 +7,7 @@
 'use strict'
 const { spawn, execFile, execFileSync } = require('child_process')
 const readline = require('readline')
+const { grokSignedIn, grokModels } = require('./grok-status.js')
 
 const cli = process.argv[2]
 const done = (signedIn, extra) => { process.stdout.write(JSON.stringify({ signedIn, ...extra }) + '\n'); process.exit(0) }
@@ -37,9 +38,8 @@ if (cli === 'grok') {
       (error, stdout) => resolve(error ? null : stdout))
   })
   Promise.all([grok(['whoami'], deadline - 2000), grok(['models'], deadline - 2000)]).then(([who, list]) => {
-    if (!who || !/Logged in/i.test(who)) done(false, { error: 'Grok is not signed in' })
-    const models = [...(list ?? '').matchAll(/^\s+[-*] (\S+)/gm)].map(m => m[1])
-    done(true, { models })
+    if (!grokSignedIn(who)) done(false, { error: 'Grok is not signed in' })
+    done(true, { models: grokModels(list) })
   })
 } else {
   session()
