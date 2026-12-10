@@ -1,0 +1,8 @@
+#!/bin/sh
+# Print the version of every bundled CLI (and fail if one does not run).
+set -e
+cd /opt/hive-cli
+echo "claude $(node_modules/@anthropic-ai/claude-code-linux-x64/claude --version)"
+echo "codex $(node node_modules/@openai/codex/bin/codex.js --version)"
+echo "antigravity $(agy/antigravity --version 2>&1 | head -1)"
+echo "grok $(grok/grok --version | head -1)"

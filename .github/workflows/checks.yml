@@ -11,10 +11,12 @@ jobs:
           persist-credentials: false
       - name: Check shell scripts
         run: |
-          shellcheck --severity=error setup.sh claim-code.sh backup.sh restore.sh upgrade.sh scripts/*.sh
-          for script in setup.sh claim-code.sh backup.sh restore.sh upgrade.sh scripts/*.sh; do
+          shellcheck --severity=error setup.sh claim-code.sh backup.sh restore.sh upgrade.sh hive scripts/*.sh agent-cli/bin/*
+          for script in setup.sh claim-code.sh backup.sh restore.sh upgrade.sh hive scripts/*.sh agent-cli/bin/*; do
             bash -n "$script"
           done
+      - name: Test the subscription owner gate
+        run: node --test agent-cli/lib/acp-guard.test.js agent-cli/lib/grok-status.test.js
       - name: Test agent service
         run: |
           rustup toolchain install 1.98.0 --profile minimal
@@ -41,3 +43,5 @@ jobs:
           touch state/relay.env
           docker compose --env-file .env.example config --quiet
           docker compose --env-file .env.example build hive-api agentd
+          docker compose --env-file .env.example --profile subscriptions build agent-cli
+          docker run --rm --entrypoint hive-cli-versions hive-agent-cli:local

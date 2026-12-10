@@ -1,0 +1,5 @@
+#!/bin/sh
+# Codex (the user's ChatGPT plan) over ACP, behind the owner gate
+# (lib/acp-guard.js). The sign-in is in /login.
+export CODEX_HOME=/login
+exec node /opt/hive/lib/acp-guard.js chatgpt node /opt/hive-cli/node_modules/@agentclientprotocol/codex-acp/dist/index.js

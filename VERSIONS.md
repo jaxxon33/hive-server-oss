@@ -15,6 +15,11 @@ Every image is pinned by digest. Change a pin only together with a full
 | hive-agentd | this repo, `agentd/` (built from source) | this repo's commit | Apache-2.0 |
 | Build base | rust:1.98-slim-trixie | sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7 | MIT/Apache-2.0 |
 | Runtime base | debian:trixie-slim | sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 | DFSG |
+| Subscription agent image (agent-cli/, built by `./hive login`) | Debian base node:24-trixie-slim + buzz-sprig's binary (above) + the CLIs below | node@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 | MIT (Node) |
+| Claude Code + claude-agent-acp | npm @anthropic-ai/claude-code, @agentclientprotocol/claude-agent-acp | 2.1.318, 0.87.0 (agent-cli/package-lock.json; why: agent-cli/README.md) | Anthropic terms (Claude Code); Apache-2.0 (adapter) |
+| Codex + codex-acp | npm @openai/codex, @agentclientprotocol/codex-acp | 0.160.1, 2.2.2 (agent-cli/package-lock.json) | Apache-2.0 |
+| Antigravity CLI | Google release linux-x64 tarball | 1.5.27-6126849739325440, sha512 in agent-cli/Dockerfile | Google Antigravity terms |
+| Grok Build CLI | xAI release agent-host linux-x86_64 | 2.0.15, sha256 in agent-cli/Dockerfile | xAI terms |
 | Docker CLI (agentd only) | docker:27-cli | sha256:851f91d241214e7c6db86513b270d58776379aacc5eb9c4a87e5b47115e3065c | Apache-2.0 |
 
 Upstream Buzz's own compose bundle still uses MinIO (`minio/minio:RELEASE.2025-09-07…`), but
@@ -23,3 +28,8 @@ SeaweedFS and Valkey replace them; the relay works with both (Gate 1 run).
 
 The relay runs its own SQL migrations on start (`BUZZ_AUTO_MIGRATE=true`). hive-api
 reads relay tables directly, so the relay and hive-api pins move together.
+
+The subscription CLIs are the vendors' unmodified builds. Their terms (checked
+2026-12-09) allow each person to sign in with their own plan on a server they
+control; Hive never handles the sign-in. Bump them together with an end-to-end
+sign-in check per CLI.

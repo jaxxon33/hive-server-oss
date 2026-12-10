@@ -82,7 +82,7 @@ healthy() {
 }
 
 log "installing the new release"
-if install_from "$new" && dc build --quiet hive-api agentd && dc up -d --remove-orphans && healthy; then
+if install_from "$new" && dc build --quiet hive-api agentd && build_cli_if_used && dc up -d --remove-orphans && healthy; then
   echo "$stamp $old_release -> $(server_release)" >> state/releases.log
   log "upgrade done: $(server_release). Backup kept: $backup"
   exit 0

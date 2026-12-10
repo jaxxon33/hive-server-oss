@@ -1,0 +1,13 @@
+#!/bin/sh
+# hive-login <claude|chatgpt|antigravity|grok>: the vendor CLI's own sign-in,
+# run by `sudo ./hive login` in the owner's terminal. The CLI writes the
+# result into /login; Hive never reads or sends it.
+set -eu
+cd /opt/hive-cli
+case "${1:-}" in
+  claude) CLAUDE_CONFIG_DIR=/login exec node_modules/@anthropic-ai/claude-code-linux-x64/claude auth login --claudeai ;;
+  chatgpt) CODEX_HOME=/login exec node node_modules/@openai/codex/bin/codex.js login --device-auth ;;
+  antigravity) HOME=/login AGY_CLI_DISABLE_AUTO_UPDATE=true exec agy/antigravity acp --login --disable-telemetry ;;
+  grok) GROK_HOME=/login exec grok/grok --no-auto-update login --device-auth ;;
+  *) echo "usage: hive-login claude|chatgpt|antigravity|grok" >&2; exit 2 ;;
+esac

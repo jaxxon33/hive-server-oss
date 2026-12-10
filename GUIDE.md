@@ -25,7 +25,10 @@ for you: whoever controls this machine controls your Hive.
     can search. Pick a machine name you don't mind being seen.
   - A plain `http://` LAN address works for testing only. The App Store app
     will not connect to it.
-- An API key from an AI provider for your agents. They bill you directly.
+- For your agents, either an API key from an AI provider (they bill you
+  directly), or your own Claude, ChatGPT, Google AI or Grok plan (see
+  section 5b). Agents on a plan need about 2 GB of memory each, so use a
+  server with at least 4 GB.
 
 ## 2. Install
 
@@ -104,6 +107,42 @@ chosen project** from the agent's row. Open the project, start a thread,
 select the agent as a recipient and send a short test message. Check that the agent replies in the
 thread. An agent you stop stays stopped across server restarts.
 
+## 5b. Use your own Claude, ChatGPT, Google or Grok plan
+
+Instead of an API key, an agent can run the vendor's own coding app on your
+own subscription: **Claude Code** (Claude plan), **Codex** (ChatGPT plan),
+the **Antigravity CLI** (Google AI plan) or the **Grok Build CLI** (Grok plan).
+
+1. In Hive's agent settings, under **Use your own subscription**, add the plan.
+2. Sign in once, in this server's terminal (not in a chat):
+
+   ```bash
+   sudo ./hive login claude      # or: chatgpt, antigravity, grok
+   ```
+
+   The first run downloads the apps (about 1.5 GB). The vendor's app then
+   shows a link and, for some, a code. Open the link on any device, sign in
+   with **your own** account and finish there. ChatGPT may ask you to turn on
+   device code sign-in in ChatGPT's security settings first. Grok asks how to
+   sign in: choose **Sign in with Grok**.
+3. Back in Hive, choose **Check sign-in**. It lists the models your plan
+   offers. Create the agent with that connection and one of those models.
+
+What to know:
+
+- The sign-in stays on this server, in a Docker volume only that plan's agents
+  use. Hive never reads, copies or sends it. `sudo ./hive logins` shows which
+  plans are signed in; `sudo ./hive logout claude` removes one (its agents
+  restart signed out, and files they kept in their container are lost).
+- A plan is for one person. These agents answer only you, the owner, and
+  ignore everyone else in a project. Don't share the server's owner identity.
+- Usage counts against your plan's limits. On Claude plans, agent use may come
+  from a separate monthly allowance.
+- Backups leave sign-ins out. After a restore, run `sudo ./hive login` again.
+- An agent runs its app with full control of its own container, as the API
+  agents do, so it can read its own sign-in. Add an agent only to projects
+  whose content you trust.
+
 ### Optional quota feed
 
 Hive can display quota data from an account feed you operate. Set
@@ -127,7 +166,8 @@ sudo ./backup.sh
 ```
 
 This writes one encrypted file to `backups/`. It holds messages, files, agent
-keys, provider keys, the server key and settings. It does not hold files an
+keys, provider keys, the server key and settings, but not subscription
+sign-ins (section 5b). It does not hold files an
 agent wrote inside its own container (its scratch space); those start empty
 after a restore. It asks for a
 passphrase (12+ characters). The server pauses for about a minute.
@@ -179,5 +219,8 @@ Your settings and secrets are kept.
 | hive-api did not come up | `sudo docker compose logs hive-api` |
 | An agent doesn't reply | `sudo docker compose logs agentd`, and the agent's own log: `sudo docker logs hive-agent-ID` (replace `ID` with the agent's container suffix) |
 | Restore says wrong release | Unpack the release named in the message, restore, then upgrade |
+| "not signed in to claude yet" on an agent | `sudo ./hive login claude` (or the plan named), then **Check sign-in** in Hive |
+| Check sign-in says it no longer works | The plan's sign-in expired or was revoked: run `sudo ./hive login` for it again |
 
-Never paste API keys, backup passphrases or claim codes into a support chat.
+Never paste API keys, sign-in links or codes, backup passphrases or claim codes
+into a support chat.

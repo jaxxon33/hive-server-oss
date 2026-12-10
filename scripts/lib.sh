@@ -5,7 +5,9 @@ dc() { if docker compose version >/dev/null 2>&1; then docker compose "$@"; else
 log() { echo "[$(date -u +%H:%M:%S)] $*" >&2; }
 die() { echo "error: $*" >&2; exit 1; }
 
-PROJECT="${COMPOSE_PROJECT_NAME:-hive}"
+# The compose project, as Compose itself picks it: the environment, then .env.
+PROJECT="${COMPOSE_PROJECT_NAME:-$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null | tail -1)}"
+PROJECT="${PROJECT:-hive}"
 volume_name() { echo "${PROJECT}_$1"; }
 
 protect_state_files() {
@@ -17,7 +19,19 @@ protect_state_files() {
 }
 
 # Volumes copied by backup.sh. postgres is dumped instead; valkey is a cache.
+# Subscription sign-ins (login-<cli>, made by ./hive login) are left out on
+# purpose: a backup file should not carry live account tokens. Sign in again
+# after a restore.
 BACKUP_VOLUMES="hive-state agentd seaweed git caddy-data"
+
+# Rebuild the subscription agent image, only on servers that use it (one has
+# signed in with ./hive login). Agents already created keep the image they
+# were started with until they are recreated.
+build_cli_if_used() {
+  local vol
+  vol="$(docker volume ls -q --filter label=hive=login --filter "name=^$(volume_name login-)" | head -1)"
+  [ -z "$vol" ] || dc --profile subscriptions build --quiet agent-cli
+}
 
 # Any image already pinned in compose.yml with tar and sh in it.
 HELPER_IMAGE="$(grep -o 'postgres:17-alpine@sha256:[0-9a-f]*' compose.yml | head -1)"
