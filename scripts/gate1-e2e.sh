@@ -115,30 +115,14 @@ REQ="$(echo "What is 2 plus 3? Answer in one short sentence." | buzz messages se
 echo "request event: $REQ"
 
 step "wait for the reply"
+# One read both finds the reply and checks it (E2E_EXPECT_REPLY), so the
+# message that is printed is always one that was checked.
 for i in $(seq 1 40); do
-  reply="$(buzz messages get --channel "$CH" --limit 10 | python3 -c "
-import json,sys
-d=json.load(sys.stdin); d=d if isinstance(d,list) else d.get('messages',d)
-r=[e for e in d if e['pubkey']=='$AGENT_PK' and e['kind']==9]
-print(r[0]['id']+' '+r[0]['content'].replace(chr(10),' ') if r else '')")"
+  reply="$(buzz messages get --channel "$CH" --limit 10 | python3 "$(dirname "$0")/gate1_reply.py" "$AGENT_PK")"
   [ -n "$reply" ] && break; sleep 5
 done
 [ -n "$reply" ] || { echo "no reply"; exit 1; }
 echo "reply event: $reply"
-
-if [ -n "${E2E_EXPECT_REPLY+set}" ]; then
-  step "every agent message is exactly E2E_EXPECT_REPLY"
-  buzz messages get --channel "$CH" --limit 10 | python3 -c "
-import json,os,sys
-d=json.load(sys.stdin); d=d if isinstance(d,list) else d.get('messages',d)
-want=os.environ['E2E_EXPECT_REPLY']
-r=[e for e in d if e['pubkey']=='$AGENT_PK' and e['kind']==9]
-if not r: sys.exit('no agent message')
-for e in r:
-    eid, got = e['id'], e['content']
-    if got!=want: sys.exit(f'reply {eid} is not the expected text\n  want: {want!r}\n  got:  {got!r}')
-print(f'{len(r)} agent message(s), all exactly {want!r}')"
-fi
 
 step "the reply as hive-api shows it (triage)"
 api GET /api/triage | python3 -c "

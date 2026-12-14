@@ -17,6 +17,8 @@ jobs:
           done
       - name: Test the subscription owner gate
         run: node --test agent-cli/lib/acp-guard.test.js agent-cli/lib/grok-status.test.js
+      - name: Test the Gate 1 reply check
+        run: python3 scripts/gate1_reply_test.py
       - name: Test agent service
         run: |
           rustup toolchain install 1.98.0 --profile minimal
