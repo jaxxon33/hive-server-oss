@@ -82,6 +82,12 @@ scripts/gate1-e2e.sh http://<server> <claim-code> <provider-base-url> <model> [a
 Builds nothing; needs `hivectl` (`tools/hivectl`) and Docker. It claims the
 server with a fresh key, creates an agent, messages it and waits for a reply.
 
+To test without a real model, run the mock provider (`tools/mock-provider.py
+<port>`) and give the test `http://<this-host>:<port>/v1` and the model
+`mock-model`. The mock's answer is fixed, so the test then fails unless every
+message from the agent is exactly that answer (set `E2E_EXPECT_REPLY` to check
+another exact text).
+
 ## Known gaps (Gate 2+)
 
 Instructions are flattened to one line (env file); no presence check yet;

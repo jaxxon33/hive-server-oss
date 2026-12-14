@@ -5,10 +5,20 @@
 #
 #   scripts/gate1-e2e.sh <server-url> <claim-code> <provider-base-url> <model> [provider-api-key]
 #
+# With E2E_EXPECT_REPLY set, every message the agent posts must be exactly
+# that text, or the test fails. Use it with the mock model, whose answer is
+# fixed (tools/mock-provider.py):
+#   E2E_EXPECT_REPLY="$(tools/mock-provider.py --answer)" scripts/gate1-e2e.sh ...
+# Unset, any message from the agent passes (a real model's words vary),
+# except with the mock's model name "mock-model", which always checks.
+#
 # Needs: hivectl (tools/hivectl) on PATH, docker (for the buzz CLI in the
 # agent image), python3. Prints the request and reply event ids.
 set -euo pipefail
 SERVER="${1:?server url}"; CODE="${2:?claim code}"; PROVIDER_URL="${3:?provider base url}"; MODEL="${4:?model}"; KEY="${5:-}"
+if [ "$MODEL" = mock-model ] && [ -z "${E2E_EXPECT_REPLY+set}" ]; then
+  E2E_EXPECT_REPLY="$(python3 "$(dirname "$0")/../tools/mock-provider.py" --answer)"; export E2E_EXPECT_REPLY
+fi
 SPRIG=ghcr.io/block/buzz-sprig@sha256:3a0e5878dd41cf3d175a343fb54be1a03540a1d5aedd408614d8e083f319256f
 RELAY="${SERVER/#https:/wss:}"; RELAY="${RELAY/#http:/ws:}"
 # The buzz CLI containers stand in for a phone. Map the server's name to this
@@ -115,6 +125,20 @@ print(r[0]['id']+' '+r[0]['content'].replace(chr(10),' ') if r else '')")"
 done
 [ -n "$reply" ] || { echo "no reply"; exit 1; }
 echo "reply event: $reply"
+
+if [ -n "${E2E_EXPECT_REPLY+set}" ]; then
+  step "every agent message is exactly E2E_EXPECT_REPLY"
+  buzz messages get --channel "$CH" --limit 10 | python3 -c "
+import json,os,sys
+d=json.load(sys.stdin); d=d if isinstance(d,list) else d.get('messages',d)
+want=os.environ['E2E_EXPECT_REPLY']
+r=[e for e in d if e['pubkey']=='$AGENT_PK' and e['kind']==9]
+if not r: sys.exit('no agent message')
+for e in r:
+    eid, got = e['id'], e['content']
+    if got!=want: sys.exit(f'reply {eid} is not the expected text\n  want: {want!r}\n  got:  {got!r}')
+print(f'{len(r)} agent message(s), all exactly {want!r}')"
+fi
 
 step "the reply as hive-api shows it (triage)"
 api GET /api/triage | python3 -c "
