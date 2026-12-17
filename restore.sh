@@ -23,7 +23,7 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 log "decrypting"
 decrypt "$pass" < "$file" | tar -C "$work" -xf - 2>/dev/null || die "cannot decrypt: wrong passphrase or damaged file"
 b="$work/b"
-(cd "$b" && sha256sum --quiet -c SHA256SUMS) || die "backup contents fail their checksums"
+(cd "$b" && $SHA256 --quiet -c SHA256SUMS) || die "backup contents fail their checksums"
 
 m="$b/manifest.json"
 [ "$(json_field "$m" relayImage)" = "$(relay_image)" ] ||

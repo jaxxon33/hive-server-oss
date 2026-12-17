@@ -61,9 +61,9 @@ install_from() {
     if keep "$(basename "$f")"; then cp -pR "$f" . || return 1; fi
   done
   [ -f compose.yml ] && [ -f HIVE_API_COMMIT ] && [ -f restore.sh ] || return 1
-  sed -i "s/^HIVE_API_COMMIT=.*/HIVE_API_COMMIT=$(hive_api_commit)/" .env || return 1
+  env_set HIVE_API_COMMIT "$(hive_api_commit)" .env || return 1
   if [ -f RELEASE ]; then
-    sed -i '/^HIVE_SERVER_RELEASE=/d' .env && echo "HIVE_SERVER_RELEASE=$(tr -d ' \n' < RELEASE)" >> .env || return 1
+    env_set HIVE_SERVER_RELEASE "$(tr -d ' \n' < RELEASE)" .env || return 1
   fi
 }
 

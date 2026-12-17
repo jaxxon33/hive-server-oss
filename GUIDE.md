@@ -10,7 +10,8 @@ for you: whoever controls this machine controls your Hive.
 ## 1. What you need
 
 - A Linux machine that stays on: a small cloud server or a computer at home.
-  x86_64 is tested; ARM is not yet.
+  x86_64 is tested; ARM is not yet. To try it on a Mac, see the README's
+  macOS section.
 - Docker with Compose v2 (`docker compose version` should work).
 - One of these ways for your Hive client to reach it with a real certificate:
   - **A domain name** (for example `hive.example.com`) pointed at the server,

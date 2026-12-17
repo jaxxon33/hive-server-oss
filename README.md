@@ -6,12 +6,15 @@ one container each). The stack uses Block's stock
 [Buzz relay and agent runtime](https://github.com/block/buzz). See
 [VERSIONS.md](VERSIONS.md) for image digests and [GUIDE.md](GUIDE.md) for
 installation and the first message with the
-[Linux client](https://github.com/jaxxon33/hive-linux-oss) or
-[Apple client](https://github.com/jaxxon33/hive-apple-source).
+[Linux client](https://github.com/jaxxon33/hive-linux-oss) or the Hive app for
+iPhone, iPad and Mac (its source is not public yet).
 
 ## Install
 
-Unpack the versioned bundle on a Linux host with Docker and Compose v2.
+Download the latest bundle (`hive-server-<release>.tgz` and `SHA256SUMS`) from
+[Releases](https://github.com/jaxxon33/hive-server-oss/releases) and unpack it
+on a Linux host with Docker and Compose v2. A `git clone` of this repo works
+too: setup then fetches hive-api's source at the pinned commit (needs `git`).
 Then run setup with your HTTPS address:
 
 ```bash
@@ -24,6 +27,22 @@ and prints a one-use claim code (60 minutes). `./claim-code.sh` makes a new one.
 In Hive Settings, save the address and use **Check server setup** to
 verify the installation key and enter the claim code.
 Step-by-step for server owners, including Tailscale: [GUIDE.md](GUIDE.md).
+
+### macOS (Docker Desktop or OrbStack)
+
+For trying Hive out. Production is a Linux host ([GUIDE.md](GUIDE.md)). Setup
+and the backup scripts run on macOS's own tools, but the full stack has not
+yet been tested end to end on a Mac.
+
+- Run the commands **without `sudo`**: Docker Desktop and OrbStack run as you.
+- Use a domain name with ports 80 and 443 forwarded to this Mac, or
+  `http://<lan-ip>` for testing on your own network. Tailscale mode
+  (`.ts.net`) needs a Linux host.
+- Apple silicon: every image runs natively, except the Antigravity and Grok
+  sign-ins (`./hive login antigravity|grok`), which are x86-64 only for now.
+- Keep the Mac awake while it serves: System Settings → Energy → prevent
+  automatic sleeping.
+- Check the bundle with `shasum -a 256 -c SHA256SUMS`.
 
 ## How it fits together
 
@@ -75,6 +94,10 @@ start). It never sees the database owner's password.
 
 ## Test
 
+`scripts/portable-test.sh` runs setup as a first-time user would, from a clean
+copy, up to the image build (a fake Docker; nothing starts). CI runs it on
+Linux and macOS.
+
 ```bash
 scripts/gate1-e2e.sh http://<server> <claim-code> <provider-base-url> <model> [api-key]
 ```
@@ -93,4 +116,4 @@ another exact text).
 Instructions are flattened to one line (env file); no presence check yet;
 images are built on the server rather than published; restore cannot move to a
 new address (the relay keys data by host name); hive-api source is vendored by
-`scripts/vendor.sh`.
+`scripts/vendor.sh` (bundles) or fetched by `setup.sh` (git clones).

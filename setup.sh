@@ -36,6 +36,7 @@ if [[ ! "$name" =~ ^[0-9.]+$ && "$name" != \[* ]]; then
 fi
 
 if [[ "$name" == *.ts.net ]]; then
+  [ "$(uname -s)" = Linux ] || { echo "Tailscale mode needs a Linux host (Caddy reads tailscaled's socket). On this machine use a domain name or http://<lan-ip>." >&2; exit 1; }
   [[ "$HIVE_PUBLIC_URL" == https://* ]] || { echo "A Tailscale name needs https:// (the certificate comes from Tailscale)" >&2; exit 1; }
   ts_dir="$(tailscale_check "$name")"
 fi
@@ -48,10 +49,7 @@ put HIVE_SITE "$site" .env
 put RELAY_URL "$ws" .env
 put HIVE_API_COMMIT "$(cat HIVE_API_COMMIT)" .env
 # The release follows the bundle, also when setup is run again after an upgrade.
-if [ -f RELEASE ]; then
-  sed -i '/^HIVE_SERVER_RELEASE=/d' .env
-  echo "HIVE_SERVER_RELEASE=$(tr -d ' \n' < RELEASE)" >> .env
-fi
+[ ! -f RELEASE ] || env_set HIVE_SERVER_RELEASE "$(tr -d ' \n' < RELEASE)" .env
 put POSTGRES_PASSWORD "$(hex 24)" .env
 put REDIS_PASSWORD "$(hex 24)" .env
 put S3_ACCESS_KEY "hive$(hex 8)" .env
@@ -71,6 +69,10 @@ JSON
 # hive-api <-> agentd shared token.
 [ -s state/agentd-token ] || hex 32 > state/agentd-token
 protect_state_files
+
+# A release bundle carries hive-api's source. A plain git clone of this repo
+# does not: fetch it at the pinned commit (HIVE_API_COMMIT).
+vendor_hive_api
 
 echo "Building images (first run takes a while)..."
 dc build --quiet hive-api agentd
