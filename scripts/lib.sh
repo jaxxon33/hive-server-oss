@@ -6,7 +6,8 @@ log() { echo "[$(date -u +%H:%M:%S)] $*" >&2; }
 die() { echo "error: $*" >&2; exit 1; }
 
 # The compose project, as Compose itself picks it: the environment, then .env.
-PROJECT="${COMPOSE_PROJECT_NAME:-$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null | tail -1)}"
+# No .env yet (a first setup) is fine: "|| true" keeps set -e from exiting.
+PROJECT="${COMPOSE_PROJECT_NAME:-$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null | tail -1 || true)}"
 PROJECT="${PROJECT:-hive}"
 volume_name() { echo "${PROJECT}_$1"; }
 
@@ -49,6 +50,29 @@ local_curl() {
   # --noproxy: a proxy in the environment must not answer for this server.
   if [[ "$host" =~ ^[0-9.]+$ || "$host" == \[* ]]; then curl --noproxy '*' "$@" "$url"
   else curl --noproxy '*' --resolve "$host:$port:127.0.0.1" "$@" "$url"; fi
+}
+
+# sha256sum (Linux) or shasum (macOS); same output and check format.
+if command -v sha256sum >/dev/null 2>&1; then SHA256=sha256sum; else SHA256="shasum -a 256"; fi
+
+# hive-api's source, for building its image. Release bundles carry it in
+# vendor/hive-api; a git clone gets it here from the public repo, at the
+# pinned commit only (HIVE_API_REPO: use a local checkout instead).
+HIVE_API_GIT="${HIVE_API_GIT:-https://github.com/jaxxon33/hive-api-oss.git}"
+vendor_hive_api() {
+  local want tmp
+  want="$(hive_api_commit)"
+  [ "$(cat vendor/hive-api/.vendored_commit 2>/dev/null)" = "$want" ] && return 0
+  if [ -n "${HIVE_API_REPO:-}" ]; then scripts/vendor.sh >/dev/null; return; fi
+  command -v git >/dev/null 2>&1 ||
+    die "vendor/hive-api is missing. Use a release bundle (https://github.com/jaxxon33/hive-server-oss/releases) or install git"
+  log "fetching hive-api $want (not in a release bundle, so this is a git clone)"
+  tmp="$(mktemp -d)"
+  git clone -q "$HIVE_API_GIT" "$tmp/hive-api" ||
+    { rm -rf "$tmp"; die "could not clone $HIVE_API_GIT"; }
+  HIVE_API_REPO="$tmp/hive-api" scripts/vendor.sh >/dev/null ||
+    { rm -rf "$tmp"; die "hive-api commit $want not found in $HIVE_API_GIT"; }
+  rm -rf "$tmp"
 }
 
 relay_image() { grep -o 'ghcr.io/block/buzz@sha256:[0-9a-f]*' compose.yml | head -1; }

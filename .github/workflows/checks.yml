@@ -15,6 +15,8 @@ jobs:
           for script in setup.sh claim-code.sh backup.sh restore.sh upgrade.sh hive scripts/*.sh agent-cli/bin/*; do
             bash -n "$script"
           done
+      - name: Test first-time setup up to the image build
+        run: scripts/portable-test.sh
       - name: Test the subscription owner gate
         run: node --test agent-cli/lib/acp-guard.test.js agent-cli/lib/grok-status.test.js
       - name: Test the Gate 1 reply check
@@ -47,3 +49,12 @@ jobs:
           docker compose --env-file .env.example build hive-api agentd
           docker compose --env-file .env.example --profile subscriptions build agent-cli
           docker run --rm --entrypoint hive-cli-versions hive-agent-cli:local
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test first-time setup on macOS tools, up to the image build
+        # /bin/bash is macOS's bash 3.2, which is what a Mac user runs.
+        run: PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash scripts/portable-test.sh

@@ -53,7 +53,7 @@ log "server resumed"
 cp -p .env "$b/files/env"
 cp -pR state "$b/files/state"
 release_manifest > "$b/manifest.json"
-(cd "$b" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+(cd "$b" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 $SHA256 > SHA256SUMS)
 
 log "encrypting"
 tar -C "$work" -cf - b | encrypt "$pass" > "$out.partial"
