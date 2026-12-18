@@ -38,8 +38,8 @@ yet been tested end to end on a Mac.
 - Use a domain name with ports 80 and 443 forwarded to this Mac, or
   `http://<lan-ip>` for testing on your own network. Tailscale mode
   (`.ts.net`) needs a Linux host.
-- Apple silicon: every image runs natively, except the Antigravity and Grok
-  sign-ins (`./hive login antigravity|grok`), which are x86-64 only for now.
+- Apple silicon: the server and API-key agents run natively. Subscription
+  sign-ins (`./hive login`, every provider) are x86-64 only for now.
 - Keep the Mac awake while it serves: System Settings → Energy → prevent
   automatic sleeping.
 - Check the bundle with `shasum -a 256 -c SHA256SUMS`.

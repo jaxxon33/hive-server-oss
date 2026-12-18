@@ -47,7 +47,7 @@ put HIVE_PUBLIC_URL "$HIVE_PUBLIC_URL" .env
 put HIVE_HOST "$host" .env
 put HIVE_SITE "$site" .env
 put RELAY_URL "$ws" .env
-put HIVE_API_COMMIT "$(cat HIVE_API_COMMIT)" .env
+env_set HIVE_API_COMMIT "$(hive_api_commit)" .env  # follows the bundle when setup is run again
 # The release follows the bundle, also when setup is run again after an upgrade.
 [ ! -f RELEASE ] || env_set HIVE_SERVER_RELEASE "$(tr -d ' \n' < RELEASE)" .env
 put POSTGRES_PASSWORD "$(hex 24)" .env

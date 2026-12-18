@@ -42,10 +42,13 @@ grep -qx "HIVE_PUBLIC_URL=http://192.0.2.10" .env || fail ".env lacks HIVE_PUBLI
 echo release-one > RELEASE
 run_setup http://192.0.2.10 >/dev/null
 echo release-two > RELEASE
+# A stale saved pin (setup re-run after git pull) is brought back to the bundle.
+sed "s/^HIVE_API_COMMIT=.*/HIVE_API_COMMIT=stale/" .env > .env.t && mv .env.t .env && chmod 600 .env
 rc="$(run_setup http://192.0.2.10)"
 [ "$rc" = 42 ] || { cat out.log; fail "re-run exit $rc"; }
 [ "$(grep -c '^HIVE_SERVER_RELEASE=' .env)" = 1 ] || fail "HIVE_SERVER_RELEASE not replaced exactly once"
 grep -qx "HIVE_SERVER_RELEASE=release-two" .env || fail "HIVE_SERVER_RELEASE not updated"
+grep -qx "HIVE_API_COMMIT=$(tr -d " \n" < HIVE_API_COMMIT)" .env || fail "HIVE_API_COMMIT not brought back to the pin"
 grep -q "fetching hive-api" out.log && fail "re-run fetched hive-api again"
 [ "$(stat -c %a .env 2>/dev/null || stat -f %Lp .env)" = 600 ] || fail ".env is not mode 600"
 
