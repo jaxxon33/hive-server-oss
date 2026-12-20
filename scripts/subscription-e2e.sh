@@ -24,7 +24,7 @@ SPRIG="$(agent_image)"
 RELAY="${SERVER/#https:/wss:}"; RELAY="${RELAY/#http:/ws:}"
 SH="${SERVER#*://}"; SH="${SH%%/*}"; SH="${SH%:*}"
 PHONE_NET=(); [[ "$SH" =~ ^[0-9.]+$ ]] || PHONE_NET=(--add-host "$SH:host-gateway")
-buzz() { docker run --rm -i "${PHONE_NET[@]}" --entrypoint buzz -e BUZZ_PRIVATE_KEY="$SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" "$@"; }
+buzz() { docker run --rm -i ${PHONE_NET[@]+"${PHONE_NET[@]}"} --entrypoint buzz -e BUZZ_PRIVATE_KEY="$SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" "$@"; }
 api() { hivectl api "$SERVER" "$SK" "$@"; }
 jget() { python3 -c "import json,sys; print(json.load(sys.stdin)$1)"; }
 pass() { echo "PASS  $*"; }

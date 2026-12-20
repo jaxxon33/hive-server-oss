@@ -30,9 +30,10 @@ Step-by-step for server owners, including Tailscale: [GUIDE.md](GUIDE.md).
 
 ### macOS (Docker Desktop or OrbStack)
 
-For trying Hive out. Production is a Linux host ([GUIDE.md](GUIDE.md)). Setup
-and the backup scripts run on macOS's own tools, but the full stack has not
-yet been tested end to end on a Mac.
+For trying Hive out. Production is a Linux host ([GUIDE.md](GUIDE.md)). Tested
+end to end on an Apple silicon Mac with OrbStack and an `http://<lan-ip>`
+address: setup, an agent's reply, backup, restore, upgrade and rollback.
+Docker Desktop and an `https://` domain on a Mac have not been tested.
 
 - Run the commands **without `sudo`**: Docker Desktop and OrbStack run as you.
 - Use a domain name with ports 80 and 443 forwarded to this Mac, or

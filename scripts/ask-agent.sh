@@ -13,7 +13,7 @@ RELAY="${SERVER/#https:/wss:}"; RELAY="${RELAY/#http:/ws:}"
 SH="${SERVER#*://}"; SH="${SH%%/*}"; SH="${SH%:*}"
 PHONE_NET=(); [[ "$SH" =~ ^[0-9.]+$ ]] || PHONE_NET=(--add-host "$SH:host-gateway")
 SK="$(cat "$SKFILE")"
-buzz() { docker run --rm -i "${PHONE_NET[@]}" --entrypoint buzz -e BUZZ_PRIVATE_KEY="$SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" "$@"; }
+buzz() { docker run --rm -i ${PHONE_NET[@]+"${PHONE_NET[@]}"} --entrypoint buzz -e BUZZ_PRIVATE_KEY="$SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" "$@"; }
 ch="$(buzz channels list | python3 -c 'import json,sys; print(next(c["channel_id"] for c in json.load(sys.stdin) if c["name"]==sys.argv[1]))' "$CHANNEL")"
 req="$(printf '%s\n' "$Q" | buzz messages send --channel "$ch" --mention "$AGENT" --content - | python3 -c 'import json,sys; print(json.load(sys.stdin)["event_id"])')"
 since="$(date +%s)"

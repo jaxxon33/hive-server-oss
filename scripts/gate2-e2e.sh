@@ -63,7 +63,7 @@ raw = b"".join(b"\0" + os.urandom(w * 3) for _ in range(h))
 c = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
 open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + c(b"IDAT", zlib.compress(raw)) + c(b"IEND", b""))
 PY
-  url="$(docker run --rm "${PHONE_NET[@]}" -v "$img:/m.png:ro" --entrypoint buzz -e BUZZ_PRIVATE_KEY="$SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" upload file --file /m.png | jget "['url']")"
+  url="$(docker run --rm ${PHONE_NET[@]+"${PHONE_NET[@]}"} -v "$img:/m.png:ro" --entrypoint buzz -e BUZZ_PRIVATE_KEY="$SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" upload file --file /m.png | jget "['url']")"
   sum="$(sha256sum "$img" | cut -d' ' -f1)"; rm -f "$img"
   echo "$url $sum" > "$MEDIA_FILE"
   pass "media uploaded: $url $sum"
@@ -71,7 +71,7 @@ PY
 media-check)
   read -r url sum < "$MEDIA_FILE"
   # Media reads need the owner's Blossom get authorization.
-  got="$(docker run --rm "${PHONE_NET[@]}" --entrypoint buzz -e BUZZ_PRIVATE_KEY="$SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" media get "$url" | sha256sum | cut -d' ' -f1)"
+  got="$(docker run --rm ${PHONE_NET[@]+"${PHONE_NET[@]}"} --entrypoint buzz -e BUZZ_PRIVATE_KEY="$SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" media get "$url" | sha256sum | cut -d' ' -f1)"
   [ "$got" = "$sum" ] || die "media $url: sha256 $got, expected $sum"
   pass "media intact: $url"
   ;;
@@ -100,7 +100,7 @@ start)
   for _ in $(seq 1 30); do [ "$(agent_state "$id")" = running ] && break; sleep 2; done
   [ "$(agent_state "$id")" = running ] || die "agent did not start"
   pk="$(api GET /api/hosted/agents | jget "['agents'][0]['pubkey']")"
-  ch="$(docker run --rm "${PHONE_NET[@]}" --entrypoint buzz -e BUZZ_PRIVATE_KEY="$SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" channels list | jget "[0]['name']")"
+  ch="$(docker run --rm ${PHONE_NET[@]+"${PHONE_NET[@]}"} --entrypoint buzz -e BUZZ_PRIVATE_KEY="$SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" channels list | jget "[0]['name']")"
   sleep 20
   scripts/ask-agent.sh "$SERVER" "$SKFILE" "$ch" "$pk" "$q"
   pass "agent started again and replied"
