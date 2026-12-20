@@ -36,7 +36,7 @@ OWNER_FILE="${E2E_OWNER_FILE:-$HOME/.hive-e2e-owner.key}"
 (umask 077; echo "$OWNER_SK" > "$OWNER_FILE")
 echo "owner key saved to $OWNER_FILE"
 api() { hivectl api "$SERVER" "$OWNER_SK" "$@"; }
-buzz() { docker run --rm -i "${PHONE_NET[@]}" --entrypoint buzz -e BUZZ_PRIVATE_KEY="$OWNER_SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" "$@"; }
+buzz() { docker run --rm -i ${PHONE_NET[@]+"${PHONE_NET[@]}"} --entrypoint buzz -e BUZZ_PRIVATE_KEY="$OWNER_SK" -e BUZZ_RELAY_URL="$RELAY" "$SPRIG" "$@"; }
 
 step "server status (handshake before the claim)"
 status="$(curl -fsS "$SERVER/api/setup/status")"; echo "$status"
