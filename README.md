@@ -7,7 +7,7 @@ one container each). The stack uses Block's stock
 [VERSIONS.md](VERSIONS.md) for image digests and [GUIDE.md](GUIDE.md) for
 installation and the first message with the
 [Linux client](https://github.com/jaxxon33/hive-linux-oss) or the Hive app for
-iPhone, iPad and Mac (its source is not public yet).
+[iPhone, iPad and Mac](https://github.com/jaxxon33/hive-apple-source).
 
 ## Install
 
