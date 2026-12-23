@@ -51,7 +51,7 @@ Docker Desktop and an `https://` domain on a Mac have not been tested.
 |---|---|---|
 | caddy | the internet (80/443) | TLS certificates |
 | relay | caddy | relay key (`state/relay.env`) |
-| hive-api | caddy (`/api/*`) | installation key, owner, triage state |
+| hive-api | caddy (`/api/*`, `/tv`) | installation key, owner, triage state |
 | agentd | hive-api only (private network, bearer token) | agent keys, provider API keys, Docker socket |
 | agent containers | the internet only (separate `hive_agents` network) | their own key (env) |
 | postgres, valkey, seaweed | relay / hive-api only | data |

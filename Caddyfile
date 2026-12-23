@@ -3,6 +3,10 @@
 	handle /api/* {
 		reverse_proxy hive-api:3192
 	}
+	# The page a TV or tablet opens to join as a display. It shows a code and nothing else.
+	handle /tv {
+		reverse_proxy hive-api:3192
+	}
 	handle {
 		reverse_proxy relay:3000
 	}

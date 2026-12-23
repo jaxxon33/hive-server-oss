@@ -160,6 +160,24 @@ sudo docker compose up -d hive-api
 
 If the URL is blank, compatible Hive clients hide quotas and skip polling.
 
+## 5c. Show things on a TV
+
+Any TV, tablet or streaming stick with a web browser can show a picture or web
+page from Hive.
+
+1. On the TV, open your server's address followed by `/tv`, for example
+   `https://hive.example.com/tv`. It shows a code.
+2. In Hive, open **TVs**, choose **Add a display**, and type the code and a name.
+3. Use **Show on TV** on a post, or send a link from the TVs screen.
+
+Leave that page open on the TV. It can only show what you send it, and you can
+remove it in Hive at any time. If your server is only on Tailscale, the TV has
+to be on Tailscale too; most TVs can't be, but many tablets can.
+
+A browser can't turn a TV on or off. See
+[Displays](https://github.com/jaxxon33/hive-api-oss/blob/main/docs/DISPLAYS.md)
+for the optional bridge that can.
+
 ## 6. Back up
 
 ```bash

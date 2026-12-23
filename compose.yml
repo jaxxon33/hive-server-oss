@@ -125,6 +125,11 @@ services:
       HIVE_AGENTD_URL: http://agentd:3300
       HIVE_AGENTD_TOKEN_FILE: /run/hive/agentd-token
       HIVE_AGENTS_DIR: /nonexistent
+      # Pictures sent to a TV are read from storage, only for the item sent.
+      HIVE_MEDIA_S3_ENDPOINT: http://seaweed:8333
+      HIVE_MEDIA_S3_BUCKET: buzz-media
+      HIVE_MEDIA_S3_ACCESS_KEY: ${S3_ACCESS_KEY:?run setup.sh}
+      HIVE_MEDIA_S3_SECRET_KEY: ${S3_SECRET_KEY:?run setup.sh}
       # Reported by /api/setup/status.
       HIVE_SERVER_RELEASE: ${HIVE_SERVER_RELEASE:-}
     volumes:
