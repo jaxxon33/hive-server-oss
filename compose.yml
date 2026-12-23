@@ -195,6 +195,10 @@ services:
 
   caddy:
     image: caddy:2-alpine@sha256:ae5e525ca6773b0a4ce579c774cb39b3147e1576084139229517bdbcfe3ed812
+    labels:
+      # `cksum Caddyfile`. A new value makes an upgrade recreate Caddy; without it
+      # the running one keeps the old file. scripts/portable-test.sh checks it.
+      hive.caddyfile: "3387045790"
     environment:
       HIVE_SITE: ${HIVE_SITE}
     ports:
