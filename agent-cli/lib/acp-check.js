@@ -22,7 +22,7 @@ if (cli === 'claude') {
   let status = {}
   try {
     status = JSON.parse(execFileSync('/opt/hive-cli/node_modules/@anthropic-ai/claude-code-linux-x64/claude', ['auth', 'status', '--json'],
-      { env: { ...process.env, CLAUDE_CONFIG_DIR: '/login' }, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'] }))
+      { env: { ...process.env, CLAUDE_CONFIG_DIR: '/login' }, encoding: 'utf8', timeout: Math.min(30000, deadline), stdio: ['ignore', 'pipe', 'ignore'] }))
   } catch { /* signed out: non-zero exit */ }
   if (status.loggedIn !== true) done(false, { error: 'Claude is not signed in' })
   if (status.authMethod !== 'claude.ai') done(false, { error: 'Claude is signed in without a Claude subscription' })
@@ -37,7 +37,8 @@ if (cli === 'grok') {
     execFile('/opt/hive-cli/grok/grok', ['--no-auto-update', ...args], { env: { ...process.env, GROK_HOME: '/login' }, timeout, encoding: 'utf8' },
       (error, stdout) => resolve(error ? null : stdout))
   })
-  Promise.all([grok(['whoami'], deadline - 2000), grok(['models'], deadline - 2000)]).then(([who, list]) => {
+  const timeout = Math.max(1, deadline - 2000)
+  Promise.all([grok(['whoami'], timeout), grok(['models'], timeout)]).then(([who, list]) => {
     if (!grokSignedIn(who)) done(false, { error: 'Grok is not signed in' })
     done(true, { models: grokModels(list) })
   })
@@ -47,11 +48,15 @@ if (cli === 'grok') {
 
 function session() {
 const agent = spawn(`/opt/hive/bin/${cli}-acp`, [], { stdio: ['pipe', 'pipe', 'ignore'] })
+// A missing adapter or a closed handshake pipe should still give agentd
+// a JSON answer without exposing local paths or raw process errors.
+agent.on('error', () => done(false, { error: `the ${cli} app could not start` }))
+agent.stdin.on('error', () => done(false, { error: `the ${cli} app stopped responding` }))
 const waiting = new Map()
 let next = 0
 readline.createInterface({ input: agent.stdout }).on('line', line => {
   let m; try { m = JSON.parse(line) } catch { return }
-  if (m.id !== undefined && !m.method && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id) }
+  if (m && m.id !== undefined && !m.method && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id) }
 })
 agent.on('exit', () => done(false, { error: `the ${cli} app exited` }))
 const request = (method, params) => new Promise(resolve => {
