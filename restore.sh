@@ -21,9 +21,9 @@ pass="$(backup_passphrase)"
 
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 log "decrypting"
-decrypt "$pass" < "$file" | tar -C "$work" -xf - 2>/dev/null || die "cannot decrypt: wrong passphrase or damaged file"
+decrypt_file "$pass" "$file" "$work/backup.tar" || die "cannot decrypt: wrong passphrase or damaged file"
+python3 scripts/check-backup.py "$work" || die "unsafe or damaged backup"
 b="$work/b"
-(cd "$b" && $SHA256 --quiet -c SHA256SUMS) || die "backup contents fail their checksums"
 
 m="$b/manifest.json"
 [ "$(json_field "$m" relayImage)" = "$(relay_image)" ] ||

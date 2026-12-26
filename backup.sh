@@ -14,9 +14,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 . scripts/lib.sh
+umask 077
+gpg --dump-options | grep -Fx -- --force-aead >/dev/null || die "GnuPG with AEAD support required"
 
 out="${1:-backups/hive-$(date -u +%Y%m%dT%H%M%SZ).hbk}"
 pass="$(backup_passphrase new)"
+[[ ${#pass} -ge 12 && "$pass" != *$'\n'* ]] || die "use at least 12 characters on one line"
 [ -f .env ] || die "no .env here: run setup.sh first"
 mkdir -p "$(dirname "$out")"
 
@@ -55,8 +58,18 @@ cp -pR state "$b/files/state"
 release_manifest > "$b/manifest.json"
 (cd "$b" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 $SHA256 > SHA256SUMS)
 
+python3 scripts/check-backup.py --validate "$b"
 log "encrypting"
 tar -C "$work" -cf - b | encrypt "$pass" > "$out.partial"
 mv "$out.partial" "$out"
 chmod 600 "$out"
 log "backup written: $out ($(du -h "$out" | cut -f1))"
+
+if [ -n "${HIVE_BACKUP_RCLONE_DEST:-}" ]; then
+  dest="${HIVE_BACKUP_RCLONE_DEST%/}/$(basename "$out")"
+  rclone copyto --immutable "$out" "$dest"
+  rclone cat "$dest" | cmp - "$out" || die "remote verification failed"
+fi
+if [ -n "${HIVE_BACKUP_HEARTBEAT_URL:-}" ]; then
+  curl -fsS --proto '=https' --max-time 15 "$HIVE_BACKUP_HEARTBEAT_URL" >/dev/null
+fi
