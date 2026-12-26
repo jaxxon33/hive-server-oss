@@ -1,3 +1,9 @@
+x-defaults: &defaults
+  logging:
+    driver: json-file
+    options: {max-size: "20m", max-file: "5"}
+  pids_limit: 256
+
 # hive-server: one self-hosted Hive installation (relay, storage, Hive API, agent host).
 # Every image is pinned by digest. See VERSIONS.md for what each pin is.
 name: hive
@@ -6,6 +12,8 @@ x-relay-image: &relay_image ghcr.io/block/buzz@sha256:895be537eba197617995a1872d
 
 services:
   relay:
+    <<: *defaults
+    mem_limit: 2g
     image: *relay_image
     env_file: [state/relay.env]
     environment:
@@ -41,6 +49,8 @@ services:
     networks: [hive]
 
   postgres:
+    <<: *defaults
+    mem_limit: 2g
     image: postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
     environment:
       POSTGRES_DB: buzz
@@ -59,6 +69,8 @@ services:
 
   # Valkey (BSD-3-Clause) speaks the Redis protocol; replaces redis:7 (RSALv2/SSPL from 7.4).
   valkey:
+    <<: *defaults
+    mem_limit: 512m
     image: valkey/valkey:8-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a
     command: ["valkey-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?run setup.sh}"]
     environment:
@@ -75,6 +87,8 @@ services:
 
   # SeaweedFS (Apache-2.0) S3 gateway; replaces MinIO, whose images are no longer pullable.
   seaweed:
+    <<: *defaults
+    mem_limit: 1g
     image: chrislusf/seaweedfs@sha256:c2658820e763294a9e9de7b36c81e59b879e3459148351aee4e31a126ca64860
     command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/run/s3/s3.json", "-volume.max=0", "-master.volumeSizeLimitMB=1024"]
     volumes:
@@ -89,6 +103,8 @@ services:
     networks: [hive]
 
   seaweed-init:
+    <<: *defaults
+    mem_limit: 256m
     image: chrislusf/seaweedfs@sha256:c2658820e763294a9e9de7b36c81e59b879e3459148351aee4e31a126ca64860
     depends_on:
       seaweed: {condition: service_healthy}
@@ -97,6 +113,13 @@ services:
     networks: [hive]
 
   hive-api:
+    <<: *defaults
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/3192; printf 'GET /api/version HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; head -n1 <&3 | grep -q ' 200 '"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     image: hive-api:${HIVE_API_COMMIT:?run setup.sh}
     build:
       # Filled by scripts/vendor.sh from the pinned commit (HIVE_API_COMMIT).
@@ -140,6 +163,8 @@ services:
   # Sets up hive-api's read-only database login on every start, then idles
   # (a long-running service, so upgrade health checks see nothing exited).
   db-reader:
+    <<: *defaults
+    mem_limit: 256m
     image: postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
     entrypoint: ["/bin/sh", "/run/db-reader.sh"]
     environment:
@@ -158,6 +183,13 @@ services:
     networks: [hive]
 
   agentd:
+    <<: *defaults
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/3300; printf 'GET /health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; head -n1 <&3 | grep -q ' 200 '"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     image: hive-agentd:${HIVE_SERVER_COMMIT:-local}
     build: ./agentd
     environment:
@@ -184,11 +216,20 @@ services:
   # Build-only: the image subscription agents run (see agent-cli/). Built the
   # first time the owner runs `./hive login`, never started by compose.
   agent-cli:
+    <<: *defaults
+    mem_limit: 512m
     image: hive-agent-cli:${HIVE_SERVER_COMMIT:-local}
     build: ./agent-cli
     profiles: [subscriptions]
 
   caddy:
+    <<: *defaults
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     image: caddy:2-alpine@sha256:ae5e525ca6773b0a4ce579c774cb39b3147e1576084139229517bdbcfe3ed812
     environment:
       HIVE_SITE: ${HIVE_SITE}
@@ -201,6 +242,7 @@ services:
       - caddy-config:/config
     depends_on:
       relay: {condition: service_healthy}
+      hive-api: {condition: service_healthy}
     restart: unless-stopped
     networks: [hive]
 

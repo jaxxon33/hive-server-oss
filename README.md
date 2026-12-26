@@ -118,3 +118,14 @@ Instructions are flattened to one line (env file); no presence check yet;
 images are built on the server rather than published; restore cannot move to a
 new address (the relay keys data by host name); hive-api source is vendored by
 `scripts/vendor.sh` (bundles) or fetched by `setup.sh` (git clones).
+
+### Scheduled backups
+
+New backups need GnuPG with --force-aead and Python 3 with tarfile data filters.
+Restore only trusted archives. Legacy OpenSSL backups have no authenticity guarantee.
+Test a restore with the matching release before relying on a new backup.
+The optional deploy/hive-backup units assume /opt/hive-server and a mode 0600
+/etc/hive/backup.env containing HIVE_BACKUP_PASSPHRASE. Set HIVE_BACKUP_RCLONE_DEST
+to verify a second encrypted copy by reading it back, and HIVE_BACKUP_HEARTBEAT_URL
+to ping an HTTPS monitor on success. Allow space for staging and a second archive.
+Configure retention separately on both stores. The job never deletes old backups.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run nightly Hive server backup at 03:30 Melbourne time
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 Australia/Melbourne
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target
