@@ -1,14 +1,25 @@
 name: Checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md']
+  pull_request:
+    paths-ignore: ['**/*.md']
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
   server:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check public repository hygiene
+        run: scripts/check-public-hygiene.sh
       - name: Check shell scripts
         run: |
           shellcheck --severity=error setup.sh claim-code.sh backup.sh restore.sh upgrade.sh hive scripts/*.sh agent-cli/bin/*
@@ -21,10 +32,14 @@ jobs:
         run: node --test agent-cli/lib/acp-guard.test.js agent-cli/lib/grok-status.test.js
       - name: Test the Gate 1 reply check
         run: python3 scripts/gate1_reply_test.py
+      - name: Install Rust for agent service
+        run: rustup toolchain install 1.98.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: agentd -> target
+          key: agentd-1.98.0
       - name: Test agent service
-        run: |
-          rustup toolchain install 1.98.0 --profile minimal
-          cargo +1.98.0 test --locked --manifest-path agentd/Cargo.toml
+        run: cargo +1.98.0 test --locked --manifest-path agentd/Cargo.toml
       - name: Read the API pin
         id: api
         run: echo "commit=$(cat HIVE_API_COMMIT)" >> "$GITHUB_OUTPUT"
@@ -51,6 +66,7 @@ jobs:
           docker run --rm --entrypoint hive-cli-versions hive-agent-cli:local
   macos:
     runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
