@@ -195,8 +195,14 @@ async fn owner(app: &App) -> Result<String, (StatusCode, &'static str)> {
 }
 
 async fn view(app: &App, record: &AgentRecord) -> serde_json::Value {
-    let container = app.docker.inspect(&record.id).await;
-    record.view(container.as_ref())
+    match app.docker.inspect(&record.id).await {
+        Ok(container) => record.view(container.as_ref()),
+        Err(message) => {
+            let mut out = record.view(None);
+            out["lastError"] = json!(message);
+            out
+        }
+    }
 }
 
 async fn list_agents(State(app): State<App>, headers: HeaderMap) -> Response {
@@ -424,10 +430,14 @@ async fn delete_agent(
     if let Err(e) = cancel_profile(&app, &id).await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    // Reconciliation must not recreate the container between removal and
+    // committing the deletion. It re-reads the record under this same lock.
+    let turn = app.reconcile.lock().await;
     if let Err(e) = app.docker.remove(&id).await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     let deleted = app.store.delete_agent(&id).await;
+    drop(turn);
     // A loop pass may have started a task between the first cancel and here.
     let cancelled = cancel_profile(&app, &id).await;
     match deleted.and(cancelled) {
@@ -580,7 +590,15 @@ async fn reconcile_one(app: &App, record: &AgentRecord, force: bool) {
             return;
         };
         let record = &record;
-        let container = app.docker.inspect(&record.id).await;
+        let container = match app.docker.inspect(&record.id).await {
+            Ok(container) => container,
+            Err(error) => {
+                if record.last_error.as_ref() != Some(&error) {
+                    let _ = app.store.set_error(&record.id, Some(error)).await;
+                }
+                return;
+            }
+        };
         let result = match (record.desired, record.auth_tag.is_some(), container) {
             (Desired::Running, true, None) => match app.store.launch(record).await {
                 Ok(launch) => app.docker.run(&record.id, &launch).await,
@@ -818,7 +836,11 @@ case "$1" in
        echo "Error: No such $1: $last" >&2; exit 1;;
   inspect|rm) case "$last" in *-profile) [ -f "$d/docker_down" ] && {
              echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1; };; esac;;&
-  inspect) [ -f "$d/c-$last" ] && { cat "$d/c-$last"; exit 0; }
+  inspect) case "$last" in *-profile) ;; *)
+             [ -f "$d/inspect_hang" ] && exec sleep 30
+             [ -f "$d/inspect_failed" ] && { echo "daemon unavailable" >&2; exit 1; };;
+           esac
+           [ -f "$d/c-$last" ] && { cat "$d/c-$last"; exit 0; }
            echo "Error: No such container: $last" >&2; exit 1;;
   run) prev=; n=; envf=
        for a in "$@"; do
@@ -1428,6 +1450,55 @@ esac
             published_after.is_empty(),
             "profile POST after state change: {published_after:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn stalled_inspection_releases_the_lifecycle_lock() {
+        let _serial = SERIAL.lock().await;
+        let fx = fixture(Duration::from_secs(5), Duration::from_millis(500)).await;
+        let agent = fx.agent("Example").await;
+        fx.set("inspect_hang", "");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            reconcile_one(&fx.app, &agent, false),
+        )
+        .await
+        .unwrap();
+        assert!(fx.app.reconcile.try_lock().is_ok());
+        assert_eq!(
+            fx.record(&agent.id).await.last_error.as_deref(),
+            Some("Container inspection timed out")
+        );
+        assert!(!fx.read("calls").lines().any(|l| l.starts_with("run ")));
+    }
+
+    #[tokio::test]
+    async fn failed_inspection_preserves_the_agent_for_retry() {
+        let _serial = SERIAL.lock().await;
+        let fx = fixture(Duration::from_secs(5), Duration::from_secs(1)).await;
+        let agent = fx.agent("Alpha").await;
+        let marker = format!("c-hive-agent-{}", agent.id);
+        fx.set(&marker, "true|running|0|0|t");
+        fx.set("inspect_failed", "");
+        reconcile_one(&fx.app, &agent, false).await;
+        assert!(!fx.read("calls").lines().any(|l| l.starts_with("run ")));
+        assert!(fx.record(&agent.id).await.last_error.is_some());
+        assert!(view(&fx.app, &agent).await["lastError"].is_string());
+        let delete = || delete_agent(State(fx.app.clone()), bearer(), Path(agent.id.clone()));
+        assert_eq!(delete().await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(fx.app.store.agent(&agent.id).await.is_some());
+        assert!(!fx.container(&agent.id).is_empty());
+
+        std::fs::remove_file(fx.dir.path().join("inspect_failed")).unwrap();
+        for broken in ["incomplete", "true|running|0|oops|t"] {
+            fx.set(&marker, broken);
+            assert_eq!(delete().await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(fx.app.store.agent(&agent.id).await.is_some());
+        }
+        fx.set(&marker, "true|running|0|0|t");
+        assert_eq!(delete().await.status(), StatusCode::NO_CONTENT);
+        assert!(fx.app.store.agent(&agent.id).await.is_none());
+        assert!(fx.container(&agent.id).is_empty());
     }
 
     /// The Stop and Delete handlers abort a hung profile task at once.

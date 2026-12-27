@@ -236,30 +236,41 @@ impl Docker {
     }
 
     /// The container's state, or `None` when there is no container.
-    pub async fn inspect(&self, id: &str) -> Option<ContainerState> {
+    pub async fn inspect(&self, id: &str) -> Result<Option<ContainerState>, String> {
         let format = "{{.State.Running}}|{{.State.Status}}|{{.State.ExitCode}}|{{.RestartCount}}|{{.State.StartedAt}}";
-        let out = self
-            .cmd(&[
+        let out = match tokio::time::timeout(
+            self.cleanup_timeout,
+            self.cmd(&[
                 "inspect",
                 "--type",
                 "container",
                 "--format",
                 format,
                 &name(id),
-            ])
-            .await
-            .ok()?;
+            ]),
+        )
+        .await
+        .map_err(|_| "Container inspection timed out")?
+        {
+            Ok(out) => out,
+            Err(error) if is_not_found(&error) => return Ok(None),
+            Err(_) => return Err("Could not inspect the agent container".into()),
+        };
         let parts: Vec<&str> = out.split('|').collect();
         let [running, status, exit_code, restarts, started] = parts.as_slice() else {
-            return None;
+            return Err("Incomplete container state".into());
         };
-        Some(ContainerState {
-            running: *running == "true",
+        let invalid = "Invalid container state";
+        if status.is_empty() || started.is_empty() {
+            return Err(invalid.into());
+        }
+        Ok(Some(ContainerState {
+            running: running.parse().map_err(|_| invalid)?,
             status: status.to_string(),
-            exit_code: exit_code.parse().unwrap_or(-1),
-            restart_count: restarts.parse().unwrap_or(0),
+            exit_code: exit_code.parse().map_err(|_| invalid)?,
+            restart_count: restarts.parse().map_err(|_| invalid)?,
             started_at: started.to_string(),
-        })
+        }))
     }
 
     /// The volume holding a subscription's sign-in.
@@ -638,10 +649,16 @@ impl Docker {
     /// Remove the container if it exists.
     pub async fn remove(&self, id: &str) -> Result<(), String> {
         let _ = self.cleanup_profile_helper(id).await;
-        if self.inspect(id).await.is_none() {
+        if self.inspect(id).await?.is_none() {
             return Ok(());
         }
-        self.cmd(&["rm", "--force", &name(id)]).await.map(|_| ())
+        tokio::time::timeout(
+            self.cleanup_timeout,
+            self.cmd(&["rm", "--force", &name(id)]),
+        )
+        .await
+        .map_err(|_| "Container removal timed out")?
+        .map(|_| ())
     }
 }
 
