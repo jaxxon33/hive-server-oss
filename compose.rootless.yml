@@ -1,0 +1,20 @@
+# For fresh installations on a dedicated rootless Linux daemon. See ROOTLESS.md.
+services:
+  agentd:
+    image: hive-agentd-rootless:${HIVE_SERVER_COMMIT:-local}
+    build:
+      context: ./agentd
+      target: rootless
+    # The daemon owner maps to 0:0 inside its user namespace. Grant socket
+    # group access only to this service. Fail if the socket is unavailable.
+    group_add: ["0"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      DOCKER_HOST: unix:///var/run/docker.sock
+    volumes:
+      - type: bind
+        source: /run/user/${HIVE_ROOTLESS_UID:?set the dedicated daemon UID}/docker.sock
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
