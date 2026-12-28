@@ -890,6 +890,37 @@ mod tests {
         assert!(reopened.provider("first").await.is_some());
     }
 
+    // Limit file sizes only in this test's subprocess. A short write must
+    // surface before the staged data can replace the saved records.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn short_write_preserves_saved_records() {
+        const CHILD: &str = "HIVE_AGENTD_TEST_WRITE_LIMIT";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    r#"trap "" XFSZ && ulimit -f 1 && exec "$1" --exact "$2""#,
+                    "sh",
+                ])
+                .arg(std::env::current_exe().unwrap())
+                .arg(std::thread::current().name().unwrap())
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "limited writer failed: {output:?}");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agents.json");
+        write(&file, &"saved").await.unwrap();
+        let original = std::fs::read(&file).unwrap();
+        assert!(write(&file, &"x".repeat(4096)).await.is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     #[tokio::test]
     async fn failed_replace_cleans_the_staging_file() {
         let dir = tempfile::tempdir().unwrap();
