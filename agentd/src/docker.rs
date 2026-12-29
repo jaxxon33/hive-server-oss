@@ -674,6 +674,8 @@ pub async fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), S
         .await
         .map_err(|e| format!("{}: {e}", path.display()))?;
     file.write_all(bytes).await.map_err(|e| e.to_string())?;
+    // Tokio may report a failed buffered write only on flush. Check it before rename.
+    file.flush().await.map_err(|e| e.to_string())?;
     file.sync_all().await.map_err(|e| e.to_string())
 }
 

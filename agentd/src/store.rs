@@ -406,10 +406,17 @@ async fn read<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> anyhow::Re
 async fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    write_private(&temporary, &bytes).await?;
-    tokio::fs::rename(&temporary, path)
-        .await
-        .map_err(|e| e.to_string())
+    let result = async {
+        write_private(&temporary, &bytes).await?;
+        tokio::fs::rename(&temporary, path)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&temporary).await;
+    }
+    result
 }
 
 fn now() -> String {
@@ -552,10 +559,14 @@ impl Store {
         let Some(record) = agents.agents.get_mut(id) else {
             return Ok(None);
         };
+        let previous = record.clone();
         change(record);
-        let record = record.clone();
-        write(&self.dir.join("agents.json"), &*agents).await?;
-        Ok(Some(record))
+        let updated = record.clone();
+        if let Err(e) = write(&self.dir.join("agents.json"), &*agents).await {
+            agents.agents.insert(id.to_string(), previous);
+            return Err(e);
+        }
+        Ok(Some(updated))
     }
 
     /// Save a verified authorization and ask for the agent to run.
@@ -606,8 +617,13 @@ impl Store {
     /// Forget an agent and destroy its key.
     pub async fn delete_agent(&self, id: &str) -> Result<(), String> {
         let mut agents = self.agents.lock().await;
-        agents.agents.remove(id);
-        write(&self.dir.join("agents.json"), &*agents).await?;
+        let removed = agents.agents.remove(id);
+        if let Err(e) = write(&self.dir.join("agents.json"), &*agents).await {
+            if let Some(record) = removed {
+                agents.agents.insert(id.to_string(), record);
+            }
+            return Err(e);
+        }
         match tokio::fs::remove_file(self.key_path(id)).await {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -801,15 +817,119 @@ impl Store {
             return Err("an agent still uses this provider connection".into());
         }
         let mut providers = self.providers.lock().await;
-        let removed = providers.providers.remove(id).is_some();
-        write(&self.dir.join("providers.json"), &*providers).await?;
-        Ok(removed)
+        let removed = providers.providers.remove(id);
+        if let Err(e) = write(&self.dir.join("providers.json"), &*providers).await {
+            if let Some(provider) = removed {
+                providers.providers.insert(id.to_string(), provider);
+            }
+            return Err(e);
+        }
+        Ok(removed.is_some())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Make the atomic rename fail without relying on user permissions.
+    async fn block_save(dir: &Path, file: &str) {
+        tokio::fs::rename(dir.join(file), dir.join("saved"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir(dir.join(file)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_update_keeps_last_saved_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let agent = store.create_agent("test", "", "p", "m").await.unwrap();
+        block_save(dir.path(), "agents.json").await;
+        assert!(store
+            .set_desired(&agent.id, Desired::Stopped)
+            .await
+            .is_err());
+        assert_eq!(
+            store.agent(&agent.id).await.unwrap().desired,
+            Desired::Running
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_agent_removal_preserves_the_record_and_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let agent = store.create_agent("test", "", "p", "m").await.unwrap();
+        block_save(dir.path(), "agents.json").await;
+        assert!(store.delete_agent(&agent.id).await.is_err());
+        assert!(store.agent(&agent.id).await.is_some());
+        assert!(store.agent_keys(&agent.id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn failed_provider_removal_does_not_affect_a_later_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let kind = ProviderKind::OpenaiCompatible;
+        let url = Some("https://example.org".to_string());
+        store
+            .put_provider("first", kind, url.clone(), None)
+            .await
+            .unwrap();
+        block_save(dir.path(), "providers.json").await;
+        assert!(store.delete_provider("first").await.is_err());
+        tokio::fs::remove_dir(dir.path().join("providers.json"))
+            .await
+            .unwrap();
+        tokio::fs::rename(dir.path().join("saved"), dir.path().join("providers.json"))
+            .await
+            .unwrap();
+        store.put_provider("second", kind, url, None).await.unwrap();
+        let reopened = Store::open(dir.path()).await.unwrap();
+        assert!(reopened.provider("first").await.is_some());
+    }
+
+    // Limit file sizes only in this test's subprocess. A short write must
+    // surface before the staged data can replace the saved records.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn short_write_preserves_saved_records() {
+        const CHILD: &str = "HIVE_AGENTD_TEST_WRITE_LIMIT";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    r#"trap "" XFSZ && ulimit -f 1 && exec "$1" --exact "$2""#,
+                    "sh",
+                ])
+                .arg(std::env::current_exe().unwrap())
+                .arg(std::thread::current().name().unwrap())
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "limited writer failed: {output:?}");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agents.json");
+        write(&file, &"saved").await.unwrap();
+        let original = std::fs::read(&file).unwrap();
+        assert!(write(&file, &"x".repeat(4096)).await.is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_replace_cleans_the_staging_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("providers.json");
+        tokio::fs::create_dir(&destination).await.unwrap();
+        assert!(write(&destination, &Providers::default()).await.is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(destination.is_dir());
+    }
 
     fn tag_for(owner: &nostr::Keys, agent: &str) -> String {
         let digest: [u8; 32] = Sha256::digest(auth_preimage(agent)).into();
