@@ -30,7 +30,7 @@ function ownerOf(authTag) {
   } catch { return null }
 }
 
-const HEADER = /^Event ID: [0-9a-f]{64}\nChannel: [^\n]*\nKind: \d+\nFrom: [^\n]*\bhex: ([0-9a-f]{64})\)$/gm
+const HEADER = /^Event ID: [0-9a-f]{64}\r?\nChannel: [^\r\n]*\r?\nKind: \d+\r?\nFrom: [^\r\n]*\bhex: ([0-9a-f]{64})\)\r?$/gm
 
 /** Authors of every event block in a prompt's text. */
 function authors(text) {
@@ -84,13 +84,27 @@ function withoutSteering(m) {
   return m
 }
 
+const MAX_HELD_LINES = 256
+
 function main() {
   const [cli, command, ...args] = process.argv.slice(2)
+  if (!command) {
+    process.stderr.write('hive: missing adapter command\n')
+    process.exit(1)
+  }
   const owner = ownerOf(process.env.BUZZ_AUTH_TAG)
   const app = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'] })
+  app.on('error', err => {
+    process.stderr.write(`hive: ${cli || 'adapter'} failed to start: ${err.code || err.message}\n`)
+    process.exit(1)
+  })
+  app.stdin.on('error', () => { /* child closed stdin; exit handler completes shutdown */ })
   app.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)))
-  process.stdin.on('end', () => app.stdin.end())
-  const toApp = line => app.stdin.write(line + '\n')
+  process.stdin.on('end', () => { if (!app.stdin.destroyed && !app.stdin.writableEnded) app.stdin.end() })
+  const toApp = line => {
+    if (app.stdin.destroyed || app.stdin.writableEnded) return
+    app.stdin.write(line + '\n')
+  }
   const toClient = msg => process.stdout.write((typeof msg === 'string' ? msg : JSON.stringify(msg)) + '\n')
 
   const AUTH_ID = 'hive-grok-authenticate'
@@ -109,12 +123,29 @@ function main() {
     }
     toApp(line)
   }
-  readline.createInterface({ input: process.stdin }).on('line', line => (held ? held.push(line) : fromClient(line)))
+  readline.createInterface({ input: process.stdin }).on('line', line => {
+    if (held) {
+      if (held.length < MAX_HELD_LINES) held.push(line)
+      else {
+        // Reject overflowing requests explicitly so callers can retry once
+        // authentication completes. Notifications never get a JSON-RPC reply.
+        let request
+        try { request = JSON.parse(line) } catch { /* malformed line */ }
+        if (typeof request?.method === 'string' && request.id !== undefined) {
+          toClient({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Authentication queue full. Try again shortly.' } })
+        } else {
+          process.stderr.write(`hive: dropped queued line while waiting for ${cli} auth\n`)
+        }
+      }
+      return
+    }
+    fromClient(line)
+  })
 
   readline.createInterface({ input: app.stdout }).on('line', line => {
     let m = null
     try { m = JSON.parse(line) } catch { /* relay */ }
-    if (m && m.id === AUTH_ID) {
+    if (m && m.id === AUTH_ID && held !== null) {
       if (m.error) process.stderr.write(`hive: ${cli} cached sign-in refused: ${m.error.message ?? ''}\n`)
       const lines = held; held = null
       lines.forEach(fromClient)
