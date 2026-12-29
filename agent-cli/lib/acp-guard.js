@@ -126,7 +126,17 @@ function main() {
   readline.createInterface({ input: process.stdin }).on('line', line => {
     if (held) {
       if (held.length < MAX_HELD_LINES) held.push(line)
-      else process.stderr.write(`hive: dropped queued line while waiting for ${cli} auth\n`)
+      else {
+        // Reject overflowing requests explicitly so callers can retry once
+        // authentication completes. Notifications never get a JSON-RPC reply.
+        let request
+        try { request = JSON.parse(line) } catch { /* malformed line */ }
+        if (typeof request?.method === 'string' && request.id !== undefined) {
+          toClient({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Authentication queue full. Try again shortly.' } })
+        } else {
+          process.stderr.write(`hive: dropped queued line while waiting for ${cli} auth\n`)
+        }
+      }
       return
     }
     fromClient(line)

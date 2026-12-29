@@ -89,3 +89,32 @@ test('unexpected hive-grok-authenticate reply and missing adapter do not crash a
   const lines = run.stdout.trim().split('\n').map(l => JSON.parse(l))
   assert.equal(lines.some(m => m.id === 1 && m.result?.ok === true), true)
 })
+
+test('a full authentication queue replies to requests instead of leaving them waiting', async t => {
+  const { spawn } = require('node:child_process')
+  const { createInterface } = require('node:readline')
+  // The adapter deliberately leaves authentication pending.
+  const script = `
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { method, id } = JSON.parse(line)
+      if (method === 'initialize') console.log(JSON.stringify({
+        jsonrpc: '2.0', id, result: { authMethods: [{ id: 'cached_token' }] },
+      }))
+    })
+  `
+  const guard = spawn(process.execPath, [require.resolve('./acp-guard.js'), 'grok', process.execPath, '-e', script])
+  t.after(() => guard.stdin.end())
+  const output = createInterface({ input: guard.stdout })[Symbol.asyncIterator]()
+  const send = (id, method) => guard.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method }) + '\n')
+  send('start', 'initialize')
+  assert.equal(JSON.parse((await output.next()).value).id, 'start')
+  for (let id = 1; id <= 256; id++) send(id, 'session/new')
+  send(0, 'session/new')
+  const timer = setTimeout(() => guard.stdin.end(), 3000)
+  t.after(() => clearTimeout(timer))
+  const reply = await output.next()
+  assert.equal(reply.done, false, 'missing error reply for request 0')
+  const message = JSON.parse(reply.value)
+  assert.equal(message.id, 0)
+  assert.equal(message.error.code, -32000)
+})
