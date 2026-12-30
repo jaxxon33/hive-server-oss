@@ -18,6 +18,10 @@ cd "$work"
 # Sourcing the helpers must work before .env exists (setup does exactly that).
 bash -c 'set -euo pipefail; . scripts/lib.sh; [ "$PROJECT" = hive ]' || fail "scripts/lib.sh fails without .env"
 
+# An upgrade recreates Caddy only if its part of compose.yml changed.
+grep -qx "      hive.caddyfile: \"$(cksum < Caddyfile | cut -d' ' -f1)\"" compose.yml ||
+  fail "Caddyfile changed: set hive.caddyfile in compose.yml to $(cksum < Caddyfile | cut -d' ' -f1)"
+
 mkdir fakebin
 printf '#!/bin/sh\nexit 1\n' > fakebin/docker
 printf '#!/bin/sh\necho "FAKE docker-compose $*"\nexit 42\n' > fakebin/docker-compose
