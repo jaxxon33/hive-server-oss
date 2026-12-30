@@ -51,3 +51,70 @@ test('steering never reaches the app, and the app never offers it', () => {
   assert.deepEqual(out.result._meta.sessionRead, { supported: true })
   assert.equal(withoutSteering({ jsonrpc: '2.0', id: 0, result: {} }).result._meta, undefined)
 })
+
+test('CRLF event headers are parsed identically to LF headers', () => {
+  const crlfBlock = block(OWNER, 'hi').replace(/\n/g, '\r\n')
+  const crlfStranger = block(STRANGER, 'hi').replace(/\n/g, '\r\n')
+  assert.equal(promptAllowed(prompt(crlfBlock), OWNER), true)
+  assert.equal(promptAllowed(prompt(crlfStranger), OWNER), false)
+})
+
+test('unexpected hive-grok-authenticate reply and missing adapter do not crash acp-guard', () => {
+  const { spawnSync } = require('node:child_process')
+  const path = require('node:path')
+  const guardPath = path.join(__dirname, 'acp-guard.js')
+
+  const missing = spawnSync(process.execPath, [guardPath, 'chatgpt', '/missing-hive-guard-bin'], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: { ...process.env, BUZZ_AUTH_TAG: JSON.stringify(['auth', OWNER, '', 'sig']) },
+  })
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /failed to start/)
+  assert.doesNotMatch(missing.stderr, /Unhandled 'error' event/)
+
+  // Child emits an unsolicited hive-grok-authenticate reply when held === null, then echoes a line.
+  const childScript = `
+    console.log(JSON.stringify({ jsonrpc: '2.0', id: 'hive-grok-authenticate', result: {} }))
+    console.log(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }))
+  `
+  const run = spawnSync(process.execPath, [guardPath, 'grok', process.execPath, '-e', childScript], {
+    input: '',
+    encoding: 'utf8',
+    timeout: 5000,
+    env: { ...process.env, BUZZ_AUTH_TAG: JSON.stringify(['auth', OWNER, '', 'sig']) },
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.doesNotMatch(run.stderr, /TypeError/)
+  const lines = run.stdout.trim().split('\n').map(l => JSON.parse(l))
+  assert.equal(lines.some(m => m.id === 1 && m.result?.ok === true), true)
+})
+
+test('a full authentication queue replies to requests instead of leaving them waiting', async t => {
+  const { spawn } = require('node:child_process')
+  const { createInterface } = require('node:readline')
+  // The adapter deliberately leaves authentication pending.
+  const script = `
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { method, id } = JSON.parse(line)
+      if (method === 'initialize') console.log(JSON.stringify({
+        jsonrpc: '2.0', id, result: { authMethods: [{ id: 'cached_token' }] },
+      }))
+    })
+  `
+  const guard = spawn(process.execPath, [require.resolve('./acp-guard.js'), 'grok', process.execPath, '-e', script])
+  t.after(() => guard.stdin.end())
+  const output = createInterface({ input: guard.stdout })[Symbol.asyncIterator]()
+  const send = (id, method) => guard.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method }) + '\n')
+  send('start', 'initialize')
+  assert.equal(JSON.parse((await output.next()).value).id, 'start')
+  for (let id = 1; id <= 256; id++) send(id, 'session/new')
+  send(0, 'session/new')
+  const timer = setTimeout(() => guard.stdin.end(), 3000)
+  t.after(() => clearTimeout(timer))
+  const reply = await output.next()
+  assert.equal(reply.done, false, 'missing error reply for request 0')
+  const message = JSON.parse(reply.value)
+  assert.equal(message.id, 0)
+  assert.equal(message.error.code, -32000)
+})
