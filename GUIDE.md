@@ -171,7 +171,8 @@ page from Hive.
 3. Use **Show on TV** on a post, or send a link from the TVs screen.
 
 Leave that page open on the TV. It can only show what you send it, and you can
-remove it in Hive at any time. If your server is only on Tailscale, the TV has
+remove it in Hive at any time. Pictures need a server with an `https://`
+address; on a plain `http://` one, only web pages work. If your server is only on Tailscale, the TV has
 to be on Tailscale too; most TVs can't be, but many tablets can.
 
 A browser can't turn a TV on or off. See
