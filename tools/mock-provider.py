@@ -3,8 +3,10 @@
 
 Runs Gate 1 without a real model, and with a reply the test can check
 exactly. On the first turn it calls the agent's shell tool to post ANSWER
-with `buzz messages send` to the channel named in the request; once that
-tool call has a result, it ends the turn with ANSWER as plain text.
+with `buzz messages send` to the channel named in the request, in the thread
+the request says to reply in; once that tool call has a result, it ends the
+turn with ANSWER as plain text. Later messages in the same session are
+answered the same way.
 
     tools/mock-provider.py <port> [log-file]   serve on 0.0.0.0:<port>
     tools/mock-provider.py --answer            print the fixed answer
@@ -24,6 +26,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ANSWER = "MOCK-REPLY-7f3a: 2 plus 3 is 5."
+REPLY_TO = re.compile(r"--reply-to ([0-9a-f]{64})")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 LOG = "mock-provider.log"
 
@@ -43,13 +46,16 @@ def text_of(m):
 def reply_for(msgs, tools):
     """The assistant message for this request, and its finish reason."""
     shell = next((t for t in tools if t and t.endswith("__shell")), None)
-    done = any(m.get("role") == "tool" for m in msgs[-3:])
+    asked = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=0)
+    done = any(m.get("role") == "tool" for m in msgs[asked:])
     if shell and not done:
         user = " ".join(text_of(m) for m in msgs if m.get("role") == "user")
         rest = " ".join(text_of(m) for m in msgs if m.get("role") == "system")
         chans = UUID.findall(user) or UUID.findall(rest)
         if chans:
-            cmd = f"buzz messages send --channel {chans[-1]} --content '{ANSWER}'"
+            thread = REPLY_TO.findall(user)
+            reply = f" --reply-to {thread[-1]}" if thread else ""
+            cmd = f"buzz messages send --channel {chans[-1]}{reply} --content '{ANSWER}'"
             call = {"id": "call_mock_1", "type": "function",
                     "function": {"name": shell, "arguments": json.dumps({"command": cmd})}}
             return {"role": "assistant", "content": None, "tool_calls": [call]}, "tool_calls"

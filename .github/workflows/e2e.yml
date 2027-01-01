@@ -1,0 +1,45 @@
+name: Real server
+# Starts the whole server from this checkout and uses it: the first-time path
+# (gate1-e2e.sh), then what must keep working (critical-e2e.py).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SERVER: http://hive.test
+      E2E_OWNER_FILE: /tmp/owner.key
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Start a new server
+        run: |
+          echo "127.0.0.1 hive.test" | sudo tee -a /etc/hosts
+          cargo build --release --manifest-path tools/hivectl/Cargo.toml > /tmp/hivectl.log 2>&1 & hivectl=$!
+          HIVE_PUBLIC_URL="$SERVER" ./setup.sh | tee /tmp/setup.log
+          wait "$hivectl" || { cat /tmp/hivectl.log; exit 1; }
+          echo "$PWD/tools/hivectl/target/release" >> "$GITHUB_PATH"
+      - name: Claim it, add an agent and get a reply
+        run: |
+          nohup python3 tools/mock-provider.py 8099 /tmp/mock-provider.log > /tmp/mock.out 2>&1 &
+          code="$(sed -n 's/^Claim code:  *\([^ ]*\).*/\1/p' /tmp/setup.log)"
+          scripts/gate1-e2e.sh "$SERVER" "$code" http://172.17.0.1:8099/v1 mock-model
+      - name: Sign-in, pairing, messages, threads, mentions and reconnecting
+        run: scripts/critical-e2e.py "$SERVER" "$E2E_OWNER_FILE"
+      - name: Show the logs
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --tail 60 relay hive-api agentd caddy
+          for id in $(docker ps -aq --filter label=hive.agent); do docker logs --tail 80 "$id"; done
+          tail -c 6000 /tmp/mock-provider.log

@@ -124,6 +124,17 @@ To test without a real model, run the mock provider (`tools/mock-provider.py
 message from the agent is exactly that answer (set `E2E_EXPECT_REPLY` to check
 another exact text).
 
+After that run, on the same server and with the mock model still running:
+
+```bash
+scripts/critical-e2e.py http://<server> ~/.hive-e2e-owner.key
+```
+
+It checks sign-in, pairing, messages, threads and mentions, then that
+everything carries on after the agent loses its network and after the relay,
+hive-api and the database restart. Use a throwaway server only. CI runs both
+tests on a new server for every pull request (`.github/workflows/e2e.yml`).
+
 ## Known gaps (Gate 2+)
 
 Instructions are flattened to one line (env file); no presence check yet;
