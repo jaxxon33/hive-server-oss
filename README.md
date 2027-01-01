@@ -99,11 +99,23 @@ start). It never sees the database owner's password.
 copy, up to the image build (a fake Docker; nothing starts). CI runs it on
 Linux and macOS.
 
+The other checks that need no server are below. They need Node, Python 3 and
+Rust (CI uses 1.98.0):
+
 ```bash
+node --test agent-cli/lib/acp-guard.test.js agent-cli/lib/grok-status.test.js
+python3 scripts/gate1_reply_test.py
+cargo test --locked --manifest-path agentd/Cargo.toml
+```
+
+The end-to-end test needs a freshly installed, unclaimed server:
+
+```bash
+cargo install --path tools/hivectl
 scripts/gate1-e2e.sh http://<server> <claim-code> <provider-base-url> <model> [api-key]
 ```
 
-Builds nothing; needs `hivectl` (`tools/hivectl`) and Docker. It claims the
+It needs `hivectl` (installed by the first line), Docker and Python 3. It claims the
 server with a fresh key, creates an agent, messages it and waits for a reply.
 
 To test without a real model, run the mock provider (`tools/mock-provider.py
