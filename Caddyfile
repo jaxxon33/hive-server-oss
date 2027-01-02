@@ -1,5 +1,13 @@
 {$HIVE_SITE} {
 	encode zstd gzip
+	@secure protocol https
+	header @secure Strict-Transport-Security "max-age=31536000"
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		-Server
+	}
 	handle /api/* {
 		reverse_proxy hive-api:3192
 	}

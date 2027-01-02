@@ -101,10 +101,21 @@ backup_passphrase() {
   printf '%s' "$a"
 }
 
-# AES-256 with a PBKDF2-derived key. The archive carries SHA256SUMS, which
-# restore checks, so a wrong passphrase or a damaged file is refused.
-encrypt() { openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass fd:3 3< <(printf '%s' "$1"); }
-decrypt() { openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass fd:3 3< <(printf '%s' "$1"); }
+encrypt() {
+  gpg --no-options --batch --no-symkey-cache --pinentry-mode loopback --passphrase-fd 3 \
+    --symmetric --force-aead --cipher-algo AES256 --compress-algo none --s2k-count 65011712 \
+    --output - 3< <(printf '%s' "$1")
+}
+
+decrypt_file() {
+  if head -c 8 "$2" | LC_ALL=C grep -aqx Salted__; then
+    log "legacy backup: verify the source independently before restoring"
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass fd:3 -in "$2" -out "$3" 3< <(printf '%s' "$1")
+  else
+    gpg --no-options --batch --no-symkey-cache --pinentry-mode loopback --passphrase-fd 3 \
+      --status-fd 1 --output "$3" --decrypt -- "$2" 3< <(printf '%s' "$1") | grep -Fx '[GNUPG:] DECRYPTION_OKAY' >/dev/null
+  fi
+}
 
 # Read one string field from a one-line JSON manifest (no python on the server).
 json_field() { sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p" "$1"; }

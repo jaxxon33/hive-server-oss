@@ -1,0 +1,15 @@
+[Unit]
+Description=Nightly encrypted Hive server backup and off-host sync
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/hive-server
+EnvironmentFile=/etc/hive/backup.env
+ExecStart=/opt/hive-server/backup.sh
+TimeoutStartSec=1800
+UMask=0077
+NoNewPrivileges=yes
+Environment=TMPDIR=/opt/hive-server/backups
+ExecStartPre=/usr/bin/mkdir -p /opt/hive-server/backups
